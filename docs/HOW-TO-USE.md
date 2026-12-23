@@ -11,7 +11,7 @@ The full list of keys is in "Controls" (CONTROLS.md).
 
 - Windows 10 or 11, 64-bit.
 - Warcraft III: Reforged from Battle.net, game version 3.0.1.24371. The match keys read the game's memory at places that belong to this version: after a game patch the menus keep working, but the match keys may need a new WC3 Access.
-- The game's language set to English (in Battle.net, the game's settings, Text Language). WC3 Access reads the game's English texts.
+- The game's language set to English or Polish (in Battle.net, the game's settings, Text Language). WC3 Access speaks English; with the Polish game it reads the game's own Polish names, quests, objectives and messages ("Strażnica, health 42 of 500").
 - A screen reader is optional. Without one, the Windows voice speaks.
 - Nothing else: Python, speech files and everything the program needs are inside WC3 Access.exe. Any screen size works; WC3 Access measures the game window.
 
@@ -88,8 +88,23 @@ When the match starts you hear something like "In a match. 12 bases. Control Pag
 - Shift+Page Down changes the subcategory, for example Workers or Heroes.
 - Creeps lists the creep camps with their level and creeps: "Creeps, level 9, 3 units: Ogre Mauler, Gnoll Brute, Gnoll Poacher". Camps you have cleared stay at the end of the list.
 - Page Down and Page Up go through the things in the list, nearest to your main base first: "Peon, at B1, 2 of 5". The list stops at both ends: past the last thing it says the last one again.
-- Shift+Down and Shift+Up go through the bases on the map: "B2 of 6, not seen, 3200 north-east of your main".
+- Alt+Down and Alt+Up go through the bases on the map: "B2 of 6, not seen, 3200 north-east of your main".
 - End moves the camera to what you picked. Home selects it.
+- Units and buildings whose health is down say it: "Watch Tower, health 42 of 500". The Damaged subcategory (Shift+Page Down) lists only those: the building to repair, the unit to pull back, the weakest enemy.
+
+### In a fight: pause and look
+
+Press Pause (Fn+P on many laptops) or Ctrl+Shift+P. The game stops (its menu opens, as with F10) and the mod says "Paused". Now go through the scanner at your own pace: your units, your buildings, the enemies, each with its health when hurt; the map cursor works too. Press Pause, Ctrl+Shift+P or Escape to play on. This works against the computer (the campaign, skirmishes); a game with other people does not stop.
+
+### Walking around: the map cursor
+
+The map is cut into squares, named like a chess board: letters from west to east, numbers from south to north (a1 is the south-west corner).
+
+- The arrow keys move the cursor one square; Shift+arrows five; Ctrl+arrows jump to the next square with something on it. Each square says what is there: "r10, yours: 2 Grunts; low ground". A tone plays with each step.
+- Backspace brings the cursor back to your selection; Shift+Backspace to your main base; / says the square in full.
+- M moves your selection to the cursor's square, A attack-moves there, P patrols. The mod tells you when your units arrive: "Thrall arrived at aa9".
+- A spell that needs a target (for example F, Far Sight): press its letter, move the cursor, press Enter.
+- O opens a hero's skills as a menu.
 
 Only what a sighted player could see is told. Enemy units are listed while your units see them; enemy buildings stay where you last saw them ("last seen").
 
@@ -115,7 +130,7 @@ Only what a sighted player could see is told. Enemy units are listed while your 
 
 - Ctrl+F3 selects your whole army. Press Ctrl+1 straight after to put it in control group 1; press 1 later to call it back.
 - Pick an enemy with the scanner (Enemies category) and press ] to attack it, or press Enter and choose Attack Move.
-- Shift+Down to a base, then ] sends your selection there.
+- Alt+Down to a base, then ] sends your selection there. Or move the map cursor there and press M or A.
 - Ctrl+Shift+E says the enemies you see and last saw. Ctrl+Shift+C says where your army is.
 
 ### Keeping track
@@ -136,13 +151,14 @@ The campaign menus read like the others: each campaign, chapter and mission with
 In a mission:
 
 - The Objectives category in the scanner lists every open objective at its own place on the map, even through the fog. End moves the camera there; Enter reads all of the quest's objectives.
-- When an objective has several places (four obelisks, six altars), its entry is at the next one. The Places subcategory (Shift+Page Down) lists them all, the ones you have not been to yet first.
+- When an objective has several places (four obelisks, six altars), its entry is at the next one. The Places subcategory (Shift+Page Down) lists them all, with their squares, the ones you have not been to yet first.
+- After loading a saved game, the mod reads the game's own quest log: the quests told before, which are completed and which objectives are done.
 - Something to build or train says "at your base". Conditions like "Arthas must survive" have no place.
 - Ctrl+F7 reads your open objectives; Ctrl+Shift+F7 reads all of them.
 - Quest messages and dialogue are spoken as they appear.
 - Allies are in their own Allies category, never among the enemies.
 
-The first time you start a mission, WC3 Access reads the campaign maps from your own game install to learn their quests. This takes about 20 seconds, once. Start WC3 Access before the mission: after loading a saved game, quests told before the save are not known.
+The first time you start a mission, WC3 Access reads the campaign maps from your own game install to learn their quests. This takes about 20 seconds, once (and again after an update of WC3 Access that changes what it learns).
 
 
 ## Troubleshooting

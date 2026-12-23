@@ -18,6 +18,7 @@ The settings are:
 - Voice: your screen reader, or the Windows voice.
 - Speech rate: how fast WC3 Access speaks, from 0 to 100 percent. 50 is normal: with NVDA, your NVDA speed. 100 is twice as fast, 0 is half as fast.
 - Speech volume: how loud WC3 Access speaks, from 10 to 100 percent. 100 is full: with NVDA, your NVDA volume.
+- Map cursor sounds: how loud the map cursor's tones are, from off to 100 percent.
 
 Speech rate and volume work with NVDA (2024.1 or later) and with the Windows voice. They change only what WC3 Access says, not NVDA's own speech. Other screen readers, such as JAWS, keep their own rate and volume; there the menu says "for the Windows voice only". When no screen reader is running, WC3 Access uses the Windows voice. WC3 Access remembers your settings.
 
@@ -50,12 +51,14 @@ Each control is read with its type, value and position, for example "Water, slid
 
 The scanner lists what you can see on the map, nearest to your main base first. Points are said short: B1 is your main base, "B4 enemy", "B6 empty", "B7 not seen".
 
-- Ctrl+Page Down / Ctrl+Page Up: next / previous category. Categories: Units, Buildings, Enemies, Resources, Creeps, Neutral, Items. In the campaign also Allies and Objectives. Empty categories are skipped.
-- Shift+Page Down / Shift+Page Up: next / previous subcategory (for example Units: All, Heroes, Army, Air, Workers, then each kind; Creeps: Camps, Cleared).
+- Ctrl+Page Down / Ctrl+Page Up: next / previous category. Categories: Units, Buildings, Enemies, Resources, Creeps, Neutral, Items. In the campaign also Allies and Objectives. Empty categories are skipped. What comes into the scanner is said once, with its category: "New in Neutral: Goblin Merchant, at B2, k7" (creep camps, neutral buildings, items on the ground, gold mines, enemy buildings, allies' buildings and heroes).
+- Shift+Page Down / Shift+Page Up: next / previous subcategory (for example Units: All, Heroes, Army, Air, Workers, then each kind; Creeps: Camps, Cleared). Units, Buildings, Enemies and Allies also have Damaged, whenever something is hurt.
+- Units and buildings (yours, allies', enemies in sight) say their health when it is down: "Watch Tower, health 42 of 500, at B1". Whole health is not said.
 - Creeps lists the creep camps: "Creeps, level 9, 3 units: Ogre Mauler, Gnoll Brute, Gnoll Poacher, north of B2". The level is the camp's creeps' levels added up. Home, Enter and the brackets act on the camp's strongest creep. A camp you have killed stays at the end: "Creeps cleared, level 9".
 - Page Down / Page Up: next / previous thing in the list. Gold mines and trees go from the nearest to your main base to the farthest. The list stops at both ends: past the last thing it says the last one again.
 - Ctrl+Home / Ctrl+End: first / last thing in the list.
-- Shift+Down / Shift+Up: next / previous base on the map (every gold mine and start position). The base becomes the pick.
+- Two things with the same name at the same place also say their map square ("at B1, ac9"). Buildings not yours, gold mines and bases where one of your units has stood say "visited".
+- Alt+Down / Alt+Up: next / previous base on the map (every gold mine and start position). The base becomes the pick, and the map cursor goes there.
 - End: move the camera to the pick.
 - Home: select the pick in the game (the camera goes there first).
 - Enter: open the menu for the pick (see "Enter menus" below).
@@ -63,7 +66,33 @@ The scanner lists what you can see on the map, nearest to your main base first. 
 - ] (right bracket): right click on the pick: the game's normal order for your selection (attack, gather, move).
 - Shift+[ or Shift+]: the same clicks, queued.
 
-The plain arrow keys stay the game's camera keys.
+When the scanner picks something, the map cursor goes to it.
+
+
+## In a match: the map cursor
+
+The map is cut into squares of 512, named like a chess board: letters from west to east, numbers from south to north, so a1 is the south-west corner. The cursor starts on your selection.
+
+- Arrow keys: move the cursor one square. Each square says its name and what is there: "r10, yours: 2 Grunts; allies: Circle of Power; low ground". The ground is said when it changes: high ground, low ground, ramp, cliff edge, shallow or deep water, no way through. Ground you have not explored says only "unexplored". "No path": your selected units cannot walk onto the square at all (a wood, a cliff top, an island: the map's ground and its trees), explored or not ("ac13, unexplored, no path").
+- Shift+arrows: five squares at a time.
+- Ctrl+arrows: jump to the next square in that direction with something on it.
+- Backspace: the cursor to your selection. Shift+Backspace: to your main base.
+- / (slash): the square in full, with its distance and direction from your main.
+- End: the camera to the cursor's square.
+- [ and ]: left click and right click on the cursor's square (] gives the game's normal order there, for example move).
+
+A tone goes with each step: higher further north, left or right in the stereo by the column, and its sound tells the ground (low, high, blocked). A short chime after it tells what is there: yours, an ally, an enemy or a resource. Ctrl+F1 sets its volume (Map cursor sounds).
+
+Orders go to the cursor:
+
+- M, A, P (the game's Move, Attack and Patrol keys): your selection goes to the cursor's square ("Thrall: Move to aa9"). When the cursor stands on the scanner's pick, the order goes to the pick instead. Hold Shift to queue the order.
+- Every other letter is pressed for the game, and the mod follows what the command card does: a card of its own (O for Hero Abilities, B for Build) opens as a menu; a spell that waits for a target uses the cursor (move it, then Enter).
+
+When what the game has selected is not yours (Home on a neutral hut or an enemy selects it), the orders are not given: the mod says what is selected. F1, the game's own key, selects your hero again.
+
+After a move, attack or right click the mod says when your units get there ("Thrall arrived at aa9"), or where they stopped ("Thrall stopped 2 squares short of aa9"); an attack says when they start fighting. When the square cannot be walked to at all (a forest, a cliff, water), the stop says so and names the nearest square your units can reach: "Thrall stopped 3 squares short of ab14: no way there. Nearest square in reach: y13". A gate (door, rocks, barricade) still standing on the way is named instead: "Peon stopped 9 squares short of the Watch Tower, h9: the Gate at s4 is in the way. Attack it to break it"; the cursor says "behind the Gate at s4" for the squares it shuts off.
+
+Gates, doors, rocks and barricades (Neutral; in a campaign the gates the map wants broken also in Enemies) say their health and square: "Gate, objective, 500 health, south-east of B3, s4". One your selected units can't reach because another still stands in the way says "behind the Gate at s4"; so do the objective's towers and enemies behind it. "Attack the gate, key A" in its Enter menu is followed: "Peon attacking the Gate at s4, 500 health", then "The Gate at s4 is broken" or "Peon stopped attacking the Gate at s4, 438 health left". An attack on a gate behind another is told at once: "The Gate at h8 is behind the Gate at s4: break that one first".
 
 
 ## In a match: Enter menus
@@ -85,7 +114,8 @@ What the menu holds:
 
 Buttons that need a target or a place:
 
-- Pick a target with the scanner and press Enter.
+- Move the map cursor with the arrows and press Enter: the target is the cursor's square.
+- Or pick a target with the scanner and press Enter.
 - Ctrl+Down / Ctrl+Up: go through free building spots (no buildings, gold mines or known trees there); Enter builds there.
 - Escape: cancel.
 
@@ -101,7 +131,8 @@ Buttons that need a target or a place:
 - Ctrl+F4: food and upkeep.
 - Ctrl+F5: the last game message; press again for the one before.
 - Ctrl+Shift+F5: forward through the game messages.
-- Ctrl+F6: information on the scanner's pick, or on your selection.
+- Ctrl+F6: information on the scanner's pick (with its health), or on your selection.
+- Pause (Fn+P on many laptops) or Ctrl+Shift+P: pause the game to look around. The game's menu opens (it stops a game against the computer); the scanner, the map cursor, Alt+Up / Down and the status keys still work. Pause, Ctrl+Shift+P or Escape again: play on.
 - Ctrl+F7 (campaign): your open objectives, short.
 - Ctrl+Shift+F7 (campaign): all objectives, finished ones too.
 - Ctrl+F8: idle workers.

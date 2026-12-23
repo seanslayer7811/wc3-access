@@ -23,7 +23,7 @@ import paths
 from log import log
 
 CACHE = "maps.json"
-VERSION = 2
+VERSION = 3                # 3: your own maps keep their file's path (the map cursor reads its ground)
 TILE = 128.0
 # The editor's default border, for a map not found: left, right, bottom, top in tiles.
 DEFAULT_MARGINS = (6, 6, 4, 8)
@@ -158,6 +158,8 @@ def load(game, casc_class):
                     e = entry(fh.read())
             except OSError:
                 continue
+            if e:
+                e["path"] = f
             if e and e not in local:
                 local.append(e)
     if game_maps is not cached.get("game") or local is not cached.get("local"):

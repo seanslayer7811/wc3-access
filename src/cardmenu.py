@@ -22,6 +22,7 @@ from campaign import build_time as campaign_time
 import world as W
 from log import log
 import paths
+from cursor import ORDER_CELLS
 
 CARDS_FILE = "cards.json"
 
@@ -42,7 +43,11 @@ COMMON_BUTTONS = {((0, 0), "M"): "Move", ((1, 0), "S"): "Stop", ((2, 0), "H"): "
 
 CELL_X0, CELL_DX = 0.636, 0.0435      # cell centres on the 0.8 x 0.6 interface
 CELL_Y0, CELL_DY = 0.113, 0.044
-LEVEL_OFF = lambda t: re.sub(r"\s*-?\s*\[Level (?:\d+|%d)\]\.?", "", t or "").strip().lower()
+LEARN = ("learn ", "naucz si\u0119 ", "nauka ")     # a hero skill's button (English, Polish)
+REQUIRES = ("requires", "wymagania")     # the requirements line (English, Polish)
+LEVEL_TAG = re.compile(r"\s*[-\u2013]?\s*\[(?:Level|poziom) (\d+)\]\.?", re.I)
+LEVEL_OFF = lambda t: re.sub(r"\s*[-\u2013]?\s*\[(?:Level|poziom) (?:\d+|%d)\]\.?", "", t or "",
+                              flags=re.I).strip().lower()
 HOTKEY = re.compile(r"\(\|[cC][0-9a-fA-F]{8}(.+?)\|[rR]\)")
 VK_ESCAPE, VK_RETURN = 0x1B, 0x0D
 
@@ -697,30 +702,30 @@ class CardMenu:
             return self._head_text(q) if q and q["items"] else "Done"
         nums = [l.strip() for l in lines if l.strip().isdigit()]
         words = [_dashes(" ".join(l.split())) for l in lines if l.strip() and not l.strip().isdigit()]
-        said = re.sub(r"\s*-?\s*\[Level (\d+)\]\.?", r", level \1", title)
+        said = re.sub(r"\s*[-\u2013]?\s*\[(?:Level|poziom) (\d+)\]\.?", r", level \1", title, flags=re.I)
         if nums and self._is_spell(title):
             # A unit's own ability (Wind Walk): its number is the mana it takes.
             s = f"{said}, {nums[0]} mana" + (f", key {hk}" if hk else "")
             return s + ("".join(". " + w for w in words))
         cost = self.short_cost(self._costs(title, nums))
         s = said + (f", {cost}" if cost else "") + (f", key {hk}" if hk else "")
-        if title.lower().startswith("learn "):
+        if title.lower().startswith(LEARN):
             s += ". " + self.learn_state(e)
-            words = [w for w in words if not w.lower().startswith("requires")]
+            words = [w for w in words if not w.lower().startswith(REQUIRES)]
         elif self.menu_shop is not None:
             s += ". " + self.buy_state(e)
-            words = [w for w in words if not w.lower().startswith(("requires", "-"))
+            words = [w for w in words if not w.lower().startswith(REQUIRES + ("-",))
                      and "coming soon" not in w.lower() and "out of stock" not in w.lower()]
             return s + ("".join(". " + w.rstrip(".") for w in words))
         else:
             state = self.use_state(e)
             if state:
                 s += ". " + state
-                words = [w for w in words if not w.lower().startswith(("requires", "- "))]
+                words = [w for w in words if not w.lower().startswith(REQUIRES + ("- ",))]
         return s + ("".join(". " + w for w in words))
 
     COST_VERBS = ("build ", "train ", "research ", "upgrade ", "summon ", "revive ", "hire ",
-                  "purchase ", "learn ", "buy ", "sell ")
+                  "purchase ", "learn ", "buy ", "sell ") + LEARN
 
     def _is_spell(self, title):
         """A button on a unit's card (not a building's, not a shop's) that makes or buys
@@ -780,8 +785,8 @@ class CardMenu:
         info = W.hero_info(self.world.p, hero) if hero else None
         need = 0
         for l in (W.strip_colours(x) for x in lines):
-            m = re.search(r"hero\s+level\s*:?\s*(\d+)", l, re.I)
-            if m and l.lower().lstrip("- ").startswith(("requires", "hero")):
+            m = re.search(r"(?:hero\s+level|poziom\s+bohatera)\s*:?\s*(\d+)", l, re.I)
+            if m and l.lower().lstrip("- ").startswith(REQUIRES + ("hero", "poziom")):
                 need = max(need, int(m.group(1)))
         why = []
         if info and need and info[0] < need:
@@ -803,7 +808,7 @@ class CardMenu:
         needs = []
         in_req = False
         for l in text:
-            if l.lower().startswith("requires"):
+            if l.lower().startswith(REQUIRES):
                 in_req = True
                 needs += self._req_parts(l.split(":", 1)[-1])
                 continue
@@ -827,7 +832,7 @@ class CardMenu:
         """A button of yours that costs: "Can do", or why not; "" when it costs nothing."""
         _, title, _, lines = e
         text = [W.strip_colours(l).strip() for l in lines]
-        if not any(l.isdigit() for l in text) and not any(l.lower().startswith("requires") for l in text):
+        if not any(l.isdigit() for l in text) and not any(l.lower().startswith(REQUIRES) for l in text):
             return ""
         why = self._cost_why(title, lines)
         return "Can do" if not why else "Cannot yet: " + ", ".join(why)
@@ -840,7 +845,7 @@ class CardMenu:
         needs = []
         in_req = False
         for l in text:
-            if l.lower().startswith("requires"):
+            if l.lower().startswith(REQUIRES):
                 in_req = True
                 needs += self._req_parts(l.split(":", 1)[-1])
                 continue
@@ -885,8 +890,9 @@ class CardMenu:
             return
         p = self.pick
         if p is not None and p.kind == W.KIND_OBJECTIVE:
-            if p.tid in (b"strt", b"gone"):
-                self.say(("A start position" if p.tid == b"strt" else "Its gold mine collapsed") +
+            if p.tid in (b"strt", b"gone", b"home"):
+                self.say({b"strt": "A start position", b"gone": "Its gold mine collapsed",
+                          b"home": "Your main, no gold mine"}[p.tid] +
                          ", no building to use: End moves the camera there", remember=False)
                 return
             self.say_objective(p)
@@ -993,7 +999,7 @@ class CardMenu:
         elif t.kind == W.KIND_OBSTACLE:
             # A gate or rocks: the attack order on it (a right click only walks there).
             acts.append((f"Attack the {t.name.lower()}, key A",
-                         lambda: self._order_at_pick(ord("A"), "Attack")))
+                         lambda: self.pick_order(ord("A"), "Attack")))
             smart = "Right click: move there"
         elif t.kind == W.KIND_ITEM:
             smart = "Pick it up (right click)"
@@ -1001,10 +1007,10 @@ class CardMenu:
             smart = "Right click: move there, or use it"
         else:
             smart = "Attack it (right click)"
-        acts += [(smart, lambda: self.click_pick(right=True)),
-                 ("Attack move there, key A", lambda: self._order_at_pick(ord("A"), "Attack")),
-                 ("Move there, key M", lambda: self._order_at_pick(ord("M"), "Move")),
-                 ("Patrol there, key P", lambda: self._order_at_pick(ord("P"), "Patrol")),
+        acts += [(smart, self.pick_right_click),
+                 ("Attack move there, key A", lambda: self.pick_order(ord("A"), "Attack")),
+                 ("Move there, key M", lambda: self.pick_order(ord("M"), "Move")),
+                 ("Patrol there, key P", lambda: self.pick_order(ord("P"), "Patrol")),
                  ("Camera there", self.camera_to_pick)]
         self.menu_token += 1
         self.menu_actions = [a for _, a in acts]
@@ -1205,6 +1211,7 @@ class CardMenu:
             gx, gy = t.x + (self.main[0] - t.x) / d * step, t.y + (self.main[1] - t.y) / d * step
             if self.camera_to(gx, gy, near=120) is None:
                 return
+            self._own_key_at = time.time()
             keys.press(vk)
             time.sleep(0.05)
             self.targeting = title
@@ -1219,6 +1226,7 @@ class CardMenu:
                 t = self.fog_view(t)
             if self.camera_to(t.x, t.y, near=120) is None:
                 return
+        self._own_key_at = time.time()   # the game's "Select Target" is not said then
         keys.press(vk)                   # the game's order key, then a click on the pick
         time.sleep(0.05)
         self.targeting = title
@@ -1367,17 +1375,18 @@ class CardMenu:
         # A button still locked (it needs a building or a tier first): the game does nothing
         # with a click on it, so it is not pressed.
         locked = [w for w in self._cost_why(title, e[3]) if w.startswith("needs ") and " more " not in w] \
-            if any(W.strip_colours(l).strip().lower().startswith("requires") for l in e[3]) else []
+            if any(W.strip_colours(l).strip().lower().startswith(REQUIRES) for l in e[3]) else []
         # Only from this menu's own read (a card kept from before can be out of date).
-        if locked and not title.lower().startswith("learn ") \
+        if locked and not title.lower().startswith(LEARN) \
                 and getattr(self, "menu_read_token", None) == self.menu_token:
             self.say(f"{title}: cannot yet, {', '.join(locked)}", remember=False)
             return
-        learn = title.lower().startswith("learn ")
+        learn = title.lower().startswith(LEARN)
         hero = self.my_hero_selected() if learn else None
         info0 = W.hero_info(self.world.p, hero) if hero else None
         lets0 = self._letters()
         clicked = time.time()
+        self._own_key_at = clicked
         if not self.tap(*self.cell_point(c, r)):
             return
         log(f"CARD use {title} at cell {c},{r}")
@@ -1418,7 +1427,7 @@ class CardMenu:
             if not real:
                 if title.lower().startswith(("upgrade to", "research")):
                     return                    # the card shows only Cancel while it works
-                self._wait_target(title)
+                self._wait_target(title, order=self._order_cell(c, r))
                 return
             self.sub_parent = e
             self.show_card((self.menu_title.replace(" menu", ""), title), "", sub=True)
@@ -1432,7 +1441,7 @@ class CardMenu:
                 self.use_outcome[key] = "same"
             return                        # the same card: trained, queued or researched
         if not now and self.probe(3, 2).lower().startswith("cancel"):
-            self._wait_target(title)          # only Cancel left: the game waits for a target
+            self._wait_target(title, order=self._order_cell(c, r))   # only Cancel left: it waits for a target
             return
         # A different card: a sub-menu such as Build Structure.
         self.sub_parent = e
@@ -1451,13 +1460,13 @@ class CardMenu:
             return "research"
         if t.startswith("upgrade to "):
             hit = (self.campaign.build_times or {}).get("tips", {}).get(
-                re.sub(r"\s*-?\s*\[Level \d+\]\.?", "", t).strip())
+                re.sub(r"\s*[-\u2013]?\s*\[(?:Level|poziom) \d+\]\.?", "", t, flags=re.I).strip())
             return "upgrade" if hit and hit[0] in self.campaign.build_times.get("unit", {}) else "research"
         return ""
 
     @staticmethod
     def _work_name(title):
-        t = re.sub(r"\s*-?\s*\[Level (\d+)\]\.?", r", level \1", title)
+        t = re.sub(r"\s*[-\u2013]?\s*\[(?:Level|poziom) (\d+)\]\.?", r", level \1", title, flags=re.I)
         if t.lower().startswith("revive "):
             t = re.sub(r"^(.+?)\s+-\s+(.+)$", r"\2 the \1", t[7:].strip())   # "Jubei the Blademaster"
         return re.sub(r"^(train|summon|revive|research|upgrade to)\s+", "", t, flags=re.I).strip()
@@ -1812,18 +1821,30 @@ class CardMenu:
         self.menu_index = len(titles) - 1
         self.menu_sub = False
 
-    def _wait_target(self, title):
-        """The game waits for a target (a building's place, a spell's target)."""
+    def _order_cell(self, c, r):
+        """Move, Attack or Patrol: their cells on a unit's own card."""
+        return (c, r) in ORDER_CELLS and not self.menu_sub and self.menu_building is None
+
+    def _wait_target(self, title, order=False):
+        """The game waits for a target (a building's place, a spell's target). order: a
+        Move, Attack or Patrol button, whose walk is followed till it is done."""
         self.menu_items = None
         self.menu_token += 1
-        self.targeting = title
+        self.targeting = LEVEL_TAG.sub("", title or "").strip() or title
+        self.target_order = order
         self.make_spots()
-        speech.speak("Pick a target with the scanner and press Enter, or Control Down "
-                     "for a building spot. Escape cancels.", interrupt=False)
+        building = self.targeting.lower().startswith("build") or (
+            self.menu_sub and not order and not self._is_spell(self.targeting))
+        speech.speak("Pick a target: the arrows move the cursor, the scanner picks a thing, "
+                     "Enter gives it there. "
+                     + ("Control Down for a building spot. " if building else "")
+                     + "Escape cancels.", interrupt=False)
 
     def _learned(self, e, hero, info0):
         """After a hero skill's click: learned (a skill point went) or not, and why."""
-        name = re.sub(r"^learn\s+", "", re.sub(r"\s*-?\s*\[Level (\d+)\]\.?", r", level \1", e[1]), flags=re.I)
+        name = re.sub(r"^(?:learn|naucz si\u0119|nauka)\s+", "",
+                      re.sub(r"\s*[-\u2013]?\s*\[(?:Level|poziom) (\d+)\]\.?", r", level \1", e[1], flags=re.I),
+                      flags=re.I)
         for _ in range(15):
             time.sleep(0.04)
             info = W.hero_info(self.world.p, hero)
@@ -1967,11 +1988,15 @@ class CardMenu:
             self.say("Cancelled", remember=False)
             return True
         if ctrl and vk in (0x26, 0x28):
+            self.cur_on_pick = False
             if not self.spots:
                 self.say("No free spot near your main", remember=False)
                 return True
             self.spot_index = (self.spot_index + (1 if vk == 0x28 else -1)) % len(self.spots)
             x, y = self.spots[self.spot_index]
+            sq = self.square_of(x, y) if self.grid() else None
+            if sq:
+                self.cur = sq                 # the cursor goes along (an arrow leaves the spot)
             note = f", {self.spot_note}" if self.spot_note and self.spot_index == 0 else ""
             self.say(f"Spot {self.spot_index + 1} of {len(self.spots)}, {self.where(x, y)}{note}", remember=False)
             return True
@@ -1979,8 +2004,26 @@ class CardMenu:
             if self.spot_index >= 0:
                 if not self._place(shift):
                     return True               # the game still waits for a spot
+            elif self.cur is not None and not self.on_target() and self.grid():
+                units = self.ordered_units()
+                x, y = self.cursor_point()
+                name = self.square_name(*self.cursor_square())
+                if self.click_ground(x, y, shift, quiet=True) is False:
+                    return True               # not clicked: the game still waits
+                self.say(f"{self.targeting} at {name}", remember=False)
+                if getattr(self, "target_order", False) and not shift:
+                    self.track_order(units, x, y, name, self.targeting)
             elif self.pick is not None:
-                self.click_pick(right=False)
+                units = self.ordered_units() if getattr(self, "target_order", False) and not shift else []
+                p = self.pick
+                if p.kind != W.KIND_OBJECTIVE:
+                    p = self.fog_view(p)
+                elif not p.busy:
+                    units = []                # an objective with no place known
+                title = self.targeting
+                if self.click_pick(right=False) and units:
+                    self.track_order(units, p.x, p.y, self._place_name(p.x, p.y, p.name), title,
+                                     self.breaks_words(p, title))
             else:
                 self.say("Nothing picked", remember=False)
                 return True

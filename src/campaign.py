@@ -35,7 +35,7 @@ from log import log
 from questfix import FIXES
 from questscript import ASIDE, BUILD, KILL, Places, Script, cond_vars, find_paths, flat, parse_expr, suppose, uniq, weigh
 
-CACHE_VERSION = 10
+CACHE_VERSION = 11
 CACHE = "campaign-catalog.json"
 
 
@@ -149,6 +149,17 @@ def game_dir(pid):
     return d if os.path.isdir(os.path.join(d, "Data", "data")) else None
 
 
+def text_language(game):
+    """The game's text language, from the tags in its .build.info ("plPL text?"): "enUS"
+    when not known."""
+    try:
+        with open(os.path.join(game, ".build.info"), encoding="utf-8", errors="replace") as f:
+            m = re.search(r"\b([a-z]{2}[A-Z]{2}) text\?", f.read())
+        return m.group(1) if m else "enUS"
+    except Exception:
+        return "enUS"
+
+
 # ------------------------------------------------------------ text
 COLOUR = re.compile(r"\|c[0-9a-fA-F]{8}|\|r", re.I)
 
@@ -156,9 +167,43 @@ COLOUR = re.compile(r"\|c[0-9a-fA-F]{8}|\|r", re.I)
 MARKUP = re.compile(r'\[/?"[^"\]]*"[^\]]*\]')     # Reforged facial animation: ["Happy" type=quad ...]
 
 
+# The quest messages' headers and marks of a localized game, as the English ones the
+# parsing below knows (Polish: "ZADANIE G\u0141\u00d3WNE" is "MAIN QUEST"). Longest first.
+LOCAL_HEADERS = [
+    ("ZADANIE G\u0141\u00d3WNE \u2013 AKTUALIZACJA", "MAIN QUEST UPDATE"),
+    ("ZADANIE G\u0141\u00d3WNE ZAKO\u0143CZONE SUKCESEM", "MAIN QUEST COMPLETED"),
+    ("ZADANIE G\u0141\u00d3WNE ZAKO\u0143CZONE NIEPOWODZENIEM", "MAIN QUEST FAILED"),
+    ("ZADANIE G\u0141\u00d3WNE ZAKO\u0143CZONE", "MAIN QUEST COMPLETED"),
+    ("ZADANIE G\u0141\u00d3WNE WYKONANE", "MAIN QUEST COMPLETED"),
+    ("ZADANIE G\u0141\u00d3WNE", "MAIN QUEST"),
+    ("ZADANIE DODATKOWE \u2013 AKTUALIZACJA", "OPTIONAL QUEST UPDATE"),
+    ("ZADANIE DODATKOWE ZAKO\u0143CZONE SUKCESEM", "OPTIONAL QUEST COMPLETED"),
+    ("ZADANIE DODATKOWE ZAKO\u0143CZONE NIEPOWODZENIEM", "OPTIONAL QUEST FAILED"),
+    ("ODKRYTO ZADANIE DODATKOWE", "OPTIONAL QUEST DISCOVERED"),
+    ("ZADANIE DODATKOWE", "OPTIONAL QUEST"),
+    ("ZADANIE OBOWI\u0104ZKOWE ZAKO\u0143CZONE SUKCESEM", "REQUIRED QUEST COMPLETED"),
+    ("ZADANIE WYKONANE", "QUEST COMPLETED"),
+    ("MISJA ZAKO\u0143CZONA NIEPOWODZENIEM", "MISSION FAILED"),
+    ("ODKRYTO SEKRET", "SECRET FOUND"),
+]
+LOCAL_MARKS = [(re.compile(r"\((?:zadanie )?wykonane\)", re.I), "(Completed)"),
+               (re.compile(r"^(\s*)[\u2013\u2014](?=\s)", re.M), r"\1-")]
+
+
+def _english_marks(t):
+    if "ZADANIE" in t or "MISJA" in t or "ODKRYTO" in t:
+        for local, english in LOCAL_HEADERS:
+            if local in t:
+                t = t.replace(local, english)
+    if "\u2013" in t or "\u2014" in t or "wykonane" in t.lower():
+        for rx, english in LOCAL_MARKS:
+            t = rx.sub(english, t)
+    return t
+
+
 def plain(t):
     t = MARKUP.sub("", t)
-    return COLOUR.sub("", t.replace("|n", "\n").replace("|N", "\n")).replace("\r", "")
+    return _english_marks(COLOUR.sub("", t.replace("|n", "\n").replace("|N", "\n")).replace("\r", ""))
 
 
 def norm(t):
@@ -175,9 +220,12 @@ COLOR_WORDS = [("light blue", 9), ("dark green", 10), ("red", 0), ("blue", 1), (
                ("purple", 3), ("yellow", 4), ("orange", 5), ("green", 6), ("pink", 7),
                ("gray", 8), ("grey", 8), ("brown", 11)]
 # Objectives that are a standing condition, not a place to go: "Arthas must survive",
-# "The timer must not reach 0:00", "Survive for 30 minutes".
+# "The timer must not reach 0:00", "Survive for 30 minutes". Polish: "Arthas musi przeżyć",
+# "Przetrwaj przez 20 minut", "Nie dopuść...", "Zegar nie może dojść do 0:00".
 STANDING = re.compile(r"\bmust (?:survive|not)\b|\bsurvive\b|\btimer\b|\bbefore time\b"
-                      r"|\bmust be (?:kept|alive)\b|\bno more than\b|\bhide from\b|\bavoid\b|\bdo not\b|\bdelay\b|\bmagic attacks\b", re.I)
+                      r"|\bmust be (?:kept|alive)\b|\bno more than\b|\bhide from\b|\bavoid\b|\bdo not\b|\bdelay\b|\bmagic attacks\b"
+                      r"|\bprzeżyć\b|\bprzetrwa|^\W*nie\b|\bnie (?:może|mogą|dopuść|pozwól)\b|\bzegar\b"
+                      r"|\bukryj się\b|\bunikaj\b|\bopóźnij\b|\bmusi być chroniony", re.I)
 FUNC = re.compile(r"^function (\w+) takes [^\n]*\n(.*?)^endfunction", re.M | re.S)
 
 
@@ -694,8 +742,11 @@ def _point(expr, info, points):
 
 # ------------------------------------------------------------ the catalog
 def build_catalog(game):
-    """{map key: map info} of every map with quests in the install (about a minute)."""
+    """{map key: map info} of every map with quests in the install (about a minute). Its
+    texts in the game's language (the map's _Locales string table), else English."""
     c = Casc(game)
+    lang = text_language(game)
+    local = f"_Locales\\{lang}.w3mod\\war3map.wts" if not lang.startswith("en") else None
     maps = {}
     n = 0
     for archive, offset, length in c.entries():
@@ -709,8 +760,8 @@ def build_catalog(game):
             script = a.read("war3map.j")
             if not script or b"CreateQuest" not in script:
                 continue
-            info = parse_map(script.decode("utf-8", "replace"),
-                             (a.read("war3map.wts") or b"").decode("utf-8", "replace"),
+            wts = (a.read(local) if local else None) or a.read("war3map.wts") or b""
+            info = parse_map(script.decode("utf-8", "replace"), wts.decode("utf-8", "replace"),
                              a.read("war3map.w3i"))
             maps[f"{archive}:{offset}"] = info
         except Exception:
@@ -890,7 +941,8 @@ def load_catalog(pid):
     try:
         with open(path, encoding="utf-8") as f:
             cached = json.load(f)
-        if cached.get("version") == CACHE_VERSION and cached.get("stamp") == stamp:
+        if cached.get("version") == CACHE_VERSION and cached.get("stamp") == stamp \
+                and cached.get("lang", "enUS") == text_language(game):
             return cached["maps"]
     except (OSError, ValueError):
         pass
@@ -900,7 +952,8 @@ def load_catalog(pid):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
-            json.dump({"version": CACHE_VERSION, "stamp": stamp, "maps": maps}, f)
+            json.dump({"version": CACHE_VERSION, "stamp": stamp, "lang": text_language(game),
+                       "maps": maps}, f)
     except OSError as e:
         log(f"CAMPAIGN cache not written: {e!r}")
     return maps
@@ -912,7 +965,7 @@ HEADERS = ("main quest", "optional quest", "mission failed", "secret found")
 
 class Quest:
     __slots__ = ("key", "title", "desc", "required", "items", "known", "done", "failed",
-                 "hidden", "x", "y", "order", "news", "places")
+                 "hidden", "x", "y", "order", "news", "places", "assumed")
 
     def __init__(self, key, title, desc="", required=True, order=0):
         self.key, self.title, self.desc, self.required = key, title, desc, required
@@ -921,6 +974,7 @@ class Quest:
         self.x = self.y = None        # where the game last pinged for it
         self.order, self.news = order, 0.0
         self.places = []              # [x, y, ref] the trigger that last changed it points at
+        self.assumed = False          # taken from the map file, not told by the game (assume_main)
 
 
 class Campaign:
@@ -932,6 +986,7 @@ class Campaign:
         self._loading = False
         self.map = None               # the catalog entry of the map being played
         self.map_key = None
+        self.placed_share = 0.0       # how many of its placed things stood where placed
         self.quests = {}              # key -> Quest
         self.pending = []             # quest messages seen before the map was known
         self._touched, self._pings = [], []
@@ -1055,6 +1110,7 @@ class Campaign:
             return False
         with self.lock:
             self.map_key, self.map = best, self.catalog[best]
+            self.placed_share = best_score / max(1, n)
             log(f"CAMPAIGN map {self.map['name'] or best}: {best_score} of "
                 f"{len(self.map['placed'])} placed things match")
             # Quests made at map start (some begin discovered), then the messages seen
@@ -1151,7 +1207,7 @@ class Campaign:
     def saved(self):
         return {k: {"t": q.title, "d": q.desc, "r": q.required, "o": q.order, "k": q.known,
                     "c": q.done, "f": q.failed, "h": q.hidden, "i": q.items, "p": q.places,
-                    "x": q.x, "y": q.y}
+                    "x": q.x, "y": q.y, "a": q.assumed}
                 for k, q in self.quests.items()}
 
     def restore(self, st):
@@ -1161,7 +1217,77 @@ class Campaign:
                 q.known, q.done, q.failed, q.hidden = v["k"], v["c"], v["f"], v["h"]
                 q.items = {ik: list(iv) for ik, iv in v["i"].items()}
                 q.places, q.x, q.y = v["p"], v["x"], v["y"]
+                q.assumed = v.get("a", False)
                 self.quests[k] = q
+
+    def from_game(self, quests, items):
+        """The quest log as the game holds it (World.quest_log): this map's quests, found by
+        their titles, told, done or failed as the game has them, and their objectives done
+        or not, found by their texts (a number in them may have changed: "2 of 5"). What
+        the game told before the mod could hear it (a saved game loaded) is then known.
+        (found, [what changed]): found, how many of the map's quests the game's log holds."""
+        def pattern(t):
+            return re.sub(r"\d+", "#", norm(t))
+        with self.lock:
+            if self.map is None:
+                return 0, []
+            got = {}
+            for title, desc, flags, ids in quests:
+                k = norm(title)
+                if k not in got or ids > got[k][2]:
+                    got[k] = (flags, desc, ids)       # the newest, if one is there twice
+            found, changed = 0, []
+            for key, info in self.map["quests"].items():
+                g = got.get(norm(info["title"]))
+                if g is None:
+                    continue
+                found += 1
+                flags = g[0]
+                # Of the bits 2, 4 and 0x10 one says required, one discovered, one enabled
+                # (which is which is not known): a quest is told (and shown) when the ones
+                # it should have are all there. The script says whether it is required.
+                known = bin(flags & 0x16).count("1") >= (3 if info.get("required") else 2)
+                done, failed = bool(flags & 1), bool(flags & 8)
+                q = self.quests.get(key)
+                if q is None:
+                    if not known:
+                        continue
+                    q = self._quest(key)
+                if (q.known, q.done, q.failed) != (known, done, failed):
+                    changed.append(f"{q.title}: {'told' if known else 'not told'}"
+                                   f"{', done' if done else ''}{', failed' if failed else ''}")
+                q.known, q.done, q.failed = known, done, failed
+                q.assumed = False
+                if g[1] and known:
+                    q.desc = g[1]
+            # The objectives, by their text: the map's own (as the script makes them and
+            # changes their text), and the ones known now.
+            where = {}
+            for tree in (self.map.get("funcs") or {}).values():
+                for op in flat(tree):
+                    if op[0] == "item":
+                        where.setdefault(pattern(op[3]), set()).add((op[1], op[2]))
+            for q in self.quests.values():
+                for ik, (t, _) in q.items.items():
+                    where.setdefault(pattern(t), set()).add((q.key, ik))
+            for tree in (self.map.get("funcs") or {}).values():
+                for op in flat(tree):
+                    if op[0] == "itext":
+                        owners = {h for hs in where.values() for h in hs if h[1] == op[1]}
+                        where.setdefault(pattern(op[2]), set()).update(owners)
+            for text, done, ids in items:
+                hits = where.get(pattern(text))
+                if not hits or len({h[1] for h in hits}) != 1:
+                    continue                  # not this map's, or two objectives read alike
+                qk, ik = next(iter(hits))
+                q = self.quests.get(qk)
+                if q is None or not q.known:
+                    continue
+                cur = q.items.get(ik)
+                if cur is None or cur[1] != done:
+                    changed.append(f"{text}: {'done' if done else 'not done'}")
+                q.items[ik] = [text, done]
+            return found, changed
 
     def on_message(self, text):
         """A message the game showed; quest messages update the quests."""
@@ -1192,6 +1318,34 @@ class Campaign:
                 self._generic(text)
                 return
             self._apply(*hit, text=text)
+
+    def assume_main(self):
+        """A saved game loaded, or the mod started late, and no quest is known: the game
+        told them before the mod could hear it. The map's main quests are taken as given
+        (a mission gives them as it opens), marked as assumed until the game tells more.
+        How many."""
+        with self.lock:
+            if self.map is None or any(q.known or q.done or q.failed for q in self.quests.values()):
+                return 0
+            req = {k: info for k, info in self.map["quests"].items() if info.get("required")}
+            # Only the ones the mission opens with: those the script tells together with its
+            # first (in one function). One it tells later stays unknown until the game does
+            # (Departures: build a base first; Grommash later, by a trigger of its own).
+            disc = {}
+            for fn, tree in (self.map.get("funcs") or {}).items():
+                for op in flat(tree):
+                    if op[0] == "disc" and op[1] in req:
+                        disc.setdefault(op[1], set()).add(fn)
+            first = min(req, key=lambda k: req[k].get("order", 0), default=None)
+            n = 0
+            for key in req:
+                if disc.get(first) and disc.get(key) and not disc[key] & disc[first]:
+                    continue
+                q = self._quest(key)
+                if q is not None and not q.hidden:
+                    q.known = q.assumed = True
+                    n += 1
+            return n
 
     def _quest(self, key):
         q = self.quests.get(key)
@@ -1282,6 +1436,7 @@ class Campaign:
             q = next((q for q in named if not (q.done or q.failed)), named[0])
             if q not in touched:
                 q.known = True
+                q.assumed = False
                 q.news = time.time()
                 if "completed" in head:
                     q.done = True
@@ -1429,6 +1584,7 @@ class Campaign:
             if q is None:
                 return
             q.news = time.time()
+            q.assumed = False
             touched.append(q)
             if kind == "disc":
                 q.known = True
@@ -1525,7 +1681,7 @@ class Campaign:
 
     def line(self, q, goal=None):
         """Short: "Main quest, Dying Wish: Deliver Mogrin's Report to Thrall" (goal: the
-        objective to say, else the first open one)."""
+        objective to say, else the first open one; a list: those, one after another)."""
         kind = "Main quest" if q.required else "Optional quest"
         st = self.state(q)
         items = list(q.items.values())
@@ -1533,7 +1689,11 @@ class Campaign:
         text = f"{kind}, {q.title}"
         if st:
             return f"{text}, {st}"
-        if open_:
+        if open_ and isinstance(goal, (list, tuple)) and goal:
+            text += ": " + "; ".join(goal)
+            if len(items) > 1:
+                text += f", {len(items) - len(open_)} of {len(items)} done"
+        elif open_:
             text += ": " + (goal if goal in open_ else open_[0])
             if len(items) > 1:
                 text += f", {len(items) - len(open_)} of {len(items)} done"
@@ -1546,4 +1706,7 @@ class Campaign:
             parts.append(f"{t}, {'done' if done else 'not done'}")
         if q.desc:
             parts.append(q.desc)
+        if q.assumed:
+            parts.append("The game gave this quest before the mod started: taken from the map file, "
+                         "what is done so far is not known")
         return ". ".join(parts)

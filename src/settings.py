@@ -16,7 +16,7 @@ import paths
 from log import log
 
 FILE = paths.data("settings.json")
-DEFAULTS = {"voice": "reader", "rate": 50, "volume": 100}
+DEFAULTS = {"voice": "reader", "rate": 50, "volume": 100, "cursor_sounds": 60}
 
 VK_RETURN, VK_ESCAPE = 0x0D, 0x1B
 VK_END, VK_HOME, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN = 0x23, 0x24, 0x25, 0x26, 0x27, 0x28
@@ -41,6 +41,7 @@ def load():
         log(f"settings not read: {e!r}")
     values["rate"] = max(0, min(100, values["rate"]))
     values["volume"] = max(MIN_VOLUME, min(100, values["volume"]))
+    values["cursor_sounds"] = max(0, min(100, values["cursor_sounds"]))
     if values["voice"] not in ("reader", "windows"):
         values["voice"] = "reader"
 
@@ -64,7 +65,8 @@ class Menu:
         self.open = False
         self.index = 0
         # (key, name): each entry's text comes from _value()
-        self.items = [("voice", "Voice"), ("rate", "Speech rate"), ("volume", "Speech volume")]
+        self.items = [("voice", "Voice"), ("rate", "Speech rate"), ("volume", "Speech volume"),
+                      ("cursor_sounds", "Map cursor sounds")]
 
     def wants(self, vk, ctrl, shift, alt):
         if alt:
@@ -77,6 +79,8 @@ class Menu:
         v = values[key]
         if key == "voice":
             return "screen reader" if v == "reader" else "Windows voice"
+        if key == "cursor_sounds" and not v:
+            return "off"
         return f"{v} percent"
 
     def _note(self, key):
@@ -130,6 +134,12 @@ class Menu:
             values[key] = max(low, min(100, old + step * (20 if big else 5)))
             if values[key] == old:
                 return
+        if key == "cursor_sounds":
+            import tones
+            tones.step(0.5, 0.0, "low", "yours", values[key])     # how loud it is now
+            save()
+            log(f"SETTINGS {key} = {values[key]}")
+            return
         speech.apply()
         save()
         log(f"SETTINGS {key} = {values[key]}")

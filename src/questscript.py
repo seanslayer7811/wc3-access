@@ -35,11 +35,17 @@ TELLS = re.compile(r"Trigger|call Trig_|Timer|ForGroup|Create|Replace|AddItem|^s
 CALL = re.compile(r"call (Trig_\w+)\(\s*\)")
 # Triggers that only take up or skip over what others did: they say nothing of the place.
 ASIDE = re.compile(r"cheat|debug|skip|cancel|_sync|syncdata|initialization|game_load|resume_game|^trig_escape_", re.I)
+# What an objective asks, by its verb: in English, and as the Polish game writes it
+# ("Zniszcz", "Wyszkol 5 siepaczy", "Uratuj Grommasza").
 KILL = re.compile(r"\b(slay|kill|destroy|defeat|crush|eliminate|raze|burn|purge|silence|assassinate|slaughter|"
-                  r"pacify|clear|close|disable)\b", re.I)
-GET = re.compile(r"\b(obtain|retrieve|recover|collect|claim|acquire|gather|get|pick)\b", re.I)
-BUILD = re.compile(r"^\W*(?:build|construct|train|entangle|haunt|research|upgrade|amass|establish)\b", re.I)
-RESCUE = re.compile(r"\b(rescue|free|save|release)\b", re.I)
+                  r"pacify|clear|close|disable|"
+                  r"zabij|zniszcz|pokonaj|zlikwiduj|wybij|zgładź|pozbądź|rozbij|spal|oczyść|zamknij|ucisz|"
+                  r"wyeliminuj|zrównaj|zmiażdż|wymorduj|unicestwij)\b", re.I)
+GET = re.compile(r"\b(obtain|retrieve|recover|collect|claim|acquire|gather|get|pick|"
+                 r"zdobądź|odzyskaj|zbierz|przejmij|zabierz|weź|podnieś|dostań|odbierz)\b", re.I)
+BUILD = re.compile(r"^\W*(?:build|construct|train|entangle|haunt|research|upgrade|amass|establish|"
+                   r"zbuduj|wybuduj|postaw|wyszkol|wytrenuj|nawiedź|oplącz|ulepsz|zgromadź|opracuj)\b", re.I)
+RESCUE = re.compile(r"\b(rescue|free|save|release|uratuj|uwolnij|ocal|wyzwól|ratuj)\b", re.I)
 
 
 def parse_expr(text):

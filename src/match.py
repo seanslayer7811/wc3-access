@@ -2,7 +2,8 @@
 keys, the camera and clicks. Everything is read from the game's memory (world.py, read-only);
 the game gets only mouse clicks and its own keys.
 
-  Shift+Down / Up        the map's bases (B1 your main first): camera there, its gold mine picked
+  Alt+Down / Up          the map's bases (B1 your main first): camera there, its gold mine picked
+  arrows, Shift+arrows   the map cursor (cursor.py): a square, five; M A P order there
   Ctrl+Page Down / Up    scanner category: Units, Buildings, Enemies, Resources, Creeps,
                          Neutral, Items, and Allies and Objectives in the campaign. Only what the game shows you: units in sight, enemy
                          buildings where last seen, trees you have explored; gold mines and
@@ -51,8 +52,10 @@ import threading
 import time
 
 import gamemem
+import keyhook
 import keys
 from cardmenu import CardMenu
+from cursor import MapCursor
 import campaign
 from questscript import BUILD, KILL
 import gamewin
@@ -65,8 +68,14 @@ from log import log
 VK_PRIOR, VK_NEXT, VK_END, VK_HOME = 0x21, 0x22, 0x23, 0x24
 VK_OEM_4, VK_OEM_6 = 0xDB, 0xDD        # [ ]
 VK_OEM_5 = 0xDC                          # \ (below Enter)
+VK_PAUSE, VK_F10, VK_ESCAPE = 0x13, 0x79, 0x1B
+# Shift, Control, Alt, Caps Lock, Insert, the Windows keys, Apps, Num Lock, Scroll Lock.
+PAUSE_PASS = {0x10, 0x11, 0x12, 0x14, 0x2D, 0x5B, 0x5C, 0x5D, 0x90, 0x91}
+VK_P = 0x50
 CTRL_SHIFT_KEYS = {ord(c): c for c in "RSUBEOKJMIC"}
 VK_F2 = 0x71
+# The game's prompt after an order key (English, Polish).
+TARGET_MSG = re.compile(r"\s*(?:Select Target|Wybierz cel)\b", re.I)
 # The minimap on the screen, in units of u (the screen's height / 0.6): its centre right of
 # the 0.8 u interface's left edge and up from the bottom, and its square's side. The square
 # shows the map's playable area, centred, its longer side filling it (mapindex.py).
@@ -74,8 +83,14 @@ MM_CX, MM_CY, MM_SIDE = 0.07919, 0.07606, 0.13936
 MM_MODEL = 2                 # the saved minimap offsets of other reckonings are not used
 CTRL_F_KEYS = {0x71: "F2", 0x72: "F3", 0x73: "F4", 0x74: "F5", 0x75: "F6", 0x76: "F7", 0x77: "F8"}
 
+TEXT_LANG = ["enUS"]         # the game's text language (campaign.text_language)
+
+
 def plural(name):
-    """'Gnoll Poacher' -> 'Gnoll Poachers' (the last word: Harpies, Wolves, Footmen)."""
+    """'Gnoll Poacher' -> 'Gnoll Poachers' (the last word: Harpies, Wolves, Footmen). In
+    another language than English the name as the game writes it ("2 Siepacz")."""
+    if not TEXT_LANG[0].startswith("en"):
+        return name
     head, _, last = name.rpartition(" ")
     low = last.lower()
     if low in ("magi", "children", "men", "people") or low.endswith("men"):
@@ -95,7 +110,7 @@ def plural(name):
 
 # Scanner entries that are only a place: what Home, Enter and End say about them.
 PLACE_WORDS = {b"strt": "A start position", b"gone": "Its gold mine collapsed",
-               b"camp": "A cleared creep camp"}
+               b"home": "Your main, no gold mine", b"camp": "A cleared creep camp"}
 CAMP_LINK = 600              # creeps this near each other at the start are one camp
 CAMP_JOIN = 900              # creeps that appear later this near a camp's home join it
 
@@ -120,6 +135,14 @@ SELECT_MAX = 24         # the most units one selection holds (12 before patch 3.
 AT_BASE = 1400          # world units: "at B3" within this of the base's gold mine
 
 FOV_TAN = math.tan(math.radians(35))   # half of the 70 degree field of view, across the width
+# How much of the screen's height the game's 3D view takes (the rest is under the bottom
+# panel): its middle is half of that, and the view's height scales with it. 0.875 was taken
+# from the game the mod was first made on; 0.815 measured on Reforged's own interface at
+# 1920 x 1080 (feet 30 pixels higher than 0.875 puts them: a tight box missed a Grunt on a
+# Circle of Power and took the circle). The one that works is learned from a selection
+# (select_unit) and kept in VIEW_FILE.
+VIEW_SHARES = (0.875, 0.815)
+VIEW_FILE = "view.json"
 
 
 def compass(dx, dy):
@@ -150,11 +173,13 @@ def same_thing(a, b):
         b.addr or (a.name == b.name and abs(a.x - b.x) < 1 and abs(a.y - b.y) < 1))
 
 
-class Match(CardMenu):
+class Match(CardMenu, MapCursor):
     def __init__(self, pid, menus):
         self.pid, self.menus = pid, menus
         self.proc = gamemem.Process(pid)
         self.world = W.World(self.proc)
+        TEXT_LANG[0] = campaign.text_language(campaign.game_dir(pid) or "")
+        log(f"TEXT language {TEXT_LANG[0]}")
         self.stop_ev = threading.Event()
         self.active = False          # a match is on
         self.me = None
@@ -164,7 +189,7 @@ class Match(CardMenu):
         self.message_times = []      # (when, text) of the game's messages, newest last
         self._pathing_busy = False   # the pathing grid is being searched for
         self._pathing_next = 0.0     # not before then (after a search found none)
-        self.base_index = -1         # Shift+Down / Up: the base told last
+        self.base_index = -1         # Alt+Down / Up: the base told last
         self._army_busy = False      # Ctrl+F3 is selecting the army
         self.sel_known = None        # (units the mod selected, the panel then)
         self.groups = {}             # control group number -> unit addresses (None: not known)
@@ -207,6 +232,7 @@ class Match(CardMenu):
         self.mines_ever = {}         # every gold mine known this match: addr -> (x, y)
         self.explored = set()        # explored squares (EXPLORE_CELL)
         self._explored_from = set()
+        self.visited = set()         # buildings and bases one of your units stood by (visit_key)
         self.known = None            # your things last second, for the news
         self.beginning = False       # a restarted match: waiting to know which player is you
         self.campaign = campaign.Campaign(pid)   # the campaign map's quests (Objectives)
@@ -221,10 +247,12 @@ class Match(CardMenu):
         self.f5_at = 0.0
         self.f5_index = 0
         self.dialog = []             # the game's own dialog drawn now: [(addr, rect, text)]
+        self.paused = False          # the mod's pause: the game's menu open, kept quiet (toggle_pause)
         self.board = []              # a mission's counters at the top right ("Grunts Trained 2/5")
         self._board_said = []
         self.dialog_index = 0
         self.card_init()
+        self.cursor_init()
 
     # ------------------------------------------------------------ life
     def start(self):
@@ -268,6 +296,7 @@ class Match(CardMenu):
                 self.mines_seen = set()
                 self.explored = set()
                 self._explored_from = set()
+                self.visited = set()
                 self.known = None
                 self.enemy_kinds = set()
                 self.foes_seen = {}        # enemies and creeps in sight lately: addr -> (thing, when)
@@ -413,6 +442,14 @@ class Match(CardMenu):
             return
         was = self.dialog
         self.dialog = items
+        if self.paused:
+            if items:
+                log(f"DIALOG (paused) {'. '.join(self._dialog_label(t) for t in names)}")
+                return
+            log("DIALOG closed: the pause is over")
+            self.paused = False
+            speech.speak("Playing", interrupt=True)
+            return
         if not items:
             log("DIALOG closed")
             when, pressed = self.dialog_pressed
@@ -462,6 +499,88 @@ class Match(CardMenu):
     def board_line(t):
         """"Grunts Trained 2/5" -> "Grunts Trained 2 of 5"."""
         return re.sub(r"(\d+)\s*/\s*(\d+)", r"\1 of \2", t)
+
+    # ------------------------------------------------------------ pause
+    @staticmethod
+    def _pause_key(vk, ctrl, shift, alt):
+        """Pause (Fn+P on many laptops), or Ctrl+Shift+P."""
+        return not alt and (vk == VK_PAUSE and not ctrl and not shift or ctrl and shift and vk == VK_P)
+
+    # While paused: what only reads the game (the scanner, the map cursor, the bases, the
+    # status keys). Not what clicks, moves the camera or presses the game's keys: the
+    # game's menu is over the view and would take them.
+    PAUSE_CTRL_F = {0x71, 0x73, 0x74, 0x75, 0x76, 0x77}     # F2, F4, F5, F6, F7, F8
+
+    def _pause_allows(self, vk, ctrl, shift, alt):
+        if vk in (VK_PRIOR, VK_NEXT):
+            return True
+        if vk in (VK_HOME, VK_END):
+            return ctrl                   # the first / last entry; not select or camera
+        if alt:
+            return vk in (0x26, 0x28) and not ctrl and not shift
+        if vk in (0x25, 0x26, 0x27, 0x28, 0x08, 0xBF):
+            return True                   # the map cursor: arrows, Backspace, /
+        if ctrl and vk in self.PAUSE_CTRL_F:
+            return True
+        if ctrl and vk == 0x72:
+            return shift                  # Ctrl+Shift+F3 says the army; Ctrl+F3 selects it
+        return ctrl and shift and vk in CTRL_SHIFT_KEYS
+
+    def toggle_pause(self):
+        """The game paused for a look around: its menu (F10) opened, which stops a game
+        against the computer, and kept quiet; the scanner and the map cursor go on. Again,
+        or Escape: the menu closed and the game goes on."""
+        if self.paused:
+            self.paused = False
+            if self.dialog:
+                self._press_bare(VK_ESCAPE)   # closes the game's menu
+            log("PAUSE over")
+            self.say("Playing", remember=False)
+            return
+        if self.dialog:
+            self.say("A game dialog is open: close it first", remember=False)
+            return
+        if self.menu_items is not None or self.targeting is not None:
+            self.say("Close the menu first", remember=False)
+            return
+        self.paused = True
+        self.say("Paused. The scanner, the map cursor and the status keys work. "
+                 "Pause or Control Shift P to play on", remember=False)
+
+        def check():
+            # The menu must show (it is what pauses the game): else no pause. And the game's
+            # clock must stand (a game with other people goes on behind the menu).
+            time.sleep(1.5)
+            ms = self.world.game_ms()
+            time.sleep(0.5)
+            if self.paused and not self.dialog:
+                self.paused = False
+                log("PAUSE failed: the game's menu did not open")
+                self.say("The game's menu did not open: not paused", remember=False)
+                return
+            later = self.world.game_ms()
+            if self.paused and ms is not None and later is not None and later - ms > 250:
+                log(f"PAUSE: the clock goes on ({later - ms} ms in half a second)")
+                self.say("The game goes on behind its menu: a game with other people does not "
+                         "pause. Pause again to close the menu", remember=False)
+        self._press_bare(VK_F10, then=check)
+        log("PAUSE: the game's menu opened")
+
+    @staticmethod
+    def _press_bare(vk, then=None):
+        """vk for the game once Control, Shift and Alt are let go (from Ctrl+Shift+P the
+        game would get Ctrl+Shift+F10 or Ctrl+Shift+Escape, which its menu ignores), as a
+        keyboard sends it (scan code and all). Then then(), on the same thread."""
+        def run():
+            end = time.time() + 3
+            while time.time() < end and any(keyhook.is_down(m) for m in (0x10, 0x11, 0x12)):
+                time.sleep(0.02)
+            keys.down(vk)
+            time.sleep(0.03)
+            keys.up(vk)
+            if then:
+                then()
+        threading.Thread(target=run, name="pause key", daemon=True).start()
 
     def dialog_key(self, vk):
         n = len(self.dialog)
@@ -626,6 +745,79 @@ class Match(CardMenu):
             speech.speak(text, interrupt=False)
             log(f"NEWS {text}")
 
+    SCAN_NEWS = ("Creeps", "Neutral", "Items", "Resources", "Enemies", "Allies")
+
+    def _scanner_news(self):
+        """What comes into the scanner, said once with its category: "New in Neutral:
+        Goblin Merchant, at B2, k7". Creep camps, neutral buildings, items on the ground,
+        gold mines, enemy buildings, allies' buildings and heroes. Enemy units have their own
+        news (a kind spotted), your units theirs (ready); quests the game says itself. What
+        the scanner holds when a match is first looked at (or the campaign map is told, its
+        explored ground back) is taken in quietly."""
+        if self.beginning or self.cutscene or self.leaving or self.me is None:
+            return
+        if self.campaign.catalog is None and self.campaign._loading:
+            return
+        mark = (self.me, self._identified)
+        if getattr(self, "_scan_mark", None) != mark:
+            # What comes in the first seconds is what was there (gates and cages found by a
+            # later search, the map's border read): taken in quietly too.
+            self._scan_quiet_until = time.time() + 10
+        quiet = time.time() < self._scan_quiet_until
+        seen = self.__dict__.setdefault("scan_seen", set())
+        things = self.world.snapshot()
+        fresh = []
+        for cat in self.categories():
+            if cat not in self.SCAN_NEWS:
+                continue
+            if cat == "Resources":
+                entries = [(f"{m.name}, {lab}", m, "Gold mines") for lab, m in self.base_states(things)]
+            else:
+                entries = self.collect(cat, reach=False)
+            for e in entries:
+                k = self._scan_key(cat, e)
+                if k is None or k in seen:
+                    continue
+                seen.add(k)
+                if not quiet:
+                    fresh.append((cat, e))
+        self._scan_mark = mark
+        if not fresh:
+            return
+        said = []
+        for cat, (lab, t, _) in fresh[:3]:
+            if lab and lab.startswith("Creeps, "):
+                lab = lab[len("Creeps, "):]
+            text = lab or f"{self.named(t)}, {self.where(t.x, t.y)}"
+            sq = self.square_of(t.x, t.y) if self.grid() else None
+            if sq and not text.endswith(f", {self.square_name(*sq)}"):
+                text += f", {self.square_name(*sq)}"     # (a gate's label has it already)
+            said.append(f"New in {cat}: {text}")
+        if len(fresh) > 3:
+            said.append(f"and {len(fresh) - 3} more new in the scanner")
+        msg = ". ".join(said)
+        speech.speak(msg, interrupt=False)
+        log(f"SCAN NEWS {msg}")
+        self.messages.append(msg)
+        del self.messages[:-30]
+
+    def _scan_key(self, cat, e):
+        """What a scanner entry is, for _scanner_news (None: not news). Things that stay put
+        by kind and place (a camp by where it was found, as its creeps wander); the others by
+        address."""
+        lab, t, sub = e
+        if sub == "Cleared" or t.kind == W.KIND_OBJECTIVE and sub != "Camps":
+            return None
+        if sub == "Camps":
+            c = next((c for c in self.camps if t.addr in c["members"]), None)
+            return ("camp", round(c["x"]), round(c["y"])) if c else None
+        if cat in ("Enemies", "Allies") and t.kind not in (W.KIND_BUILDING, W.KIND_OBSTACLE) \
+                and not (lab and ", objective" in lab) and not (cat == "Allies" and t.tid[:1].isupper()):
+            return None                   # units: their own news
+        if t.kind == W.KIND_ITEM or (t.addr and t.kind not in (W.KIND_BUILDING, W.KIND_OBSTACLE)):
+            return (cat, t.addr, t.tid)
+        return (cat, t.tid, round(t.x) // 64, round(t.y) // 64)
+
     def _panel_name_hp(self, texts=None):
         """(name, health text) from their places in the unit panel: the name centred over
         x 0.40 at bottom 0.10, the health under the portrait at bottom 0.016."""
@@ -654,6 +846,9 @@ class Match(CardMenu):
         self.last_seen = {}
         self.neutral_seen = set()
         self.camps = []
+        self.scan_seen = set()        # what the scanner has listed this match (_scanner_news)
+        self.paused = False
+        self._scan_mark = None
         self.known = None
         self.enemy_kinds = set()
         self.foes_seen = {}        # enemies and creeps in sight lately: addr -> (thing, when)
@@ -663,12 +858,16 @@ class Match(CardMenu):
         self.mines_ever = {}
         self.explored = set()
         self._explored_from = set()
+        self.visited = set()
         self.messages = []
         self.world.fallen = {}
         self.pick = None
         self.items = []
         self.index = -1
         self.base_index = -1
+        self.cur = None
+        self.cur_on_pick = False
+        self.cur_ground = None
         self.menu_items = None
         self.targeting = None
         self.sel_name = ""
@@ -681,11 +880,11 @@ class Match(CardMenu):
 
     def _panel_class(self, texts=None):
         """A hero's kind from the line under its name in the panel ('Level 2 Far Seer'
-        under 'Thrall'), or ''."""
+        under 'Thrall'; in Polish 'Poziom 2: Widzący'), or ''."""
         for _, r, t in (self.world.texts_now() if texts is None else texts):
             mid = (r[1] + r[3]) / 2
             if 0.075 < r[0] < 0.1 and 0.36 < mid < 0.45:
-                m = re.match(r"\s*Level\s+\d+\s+(.+?)\s*$", W.strip_colours(t))
+                m = re.match(r"\s*\w+\s+\d+:?\s+(.+?)\s*$", W.strip_colours(t))
                 if m:
                     return m.group(1)
         return ""
@@ -776,6 +975,106 @@ class Match(CardMenu):
             del self.gathering[a]
 
     QUEST_FILE = "campaign-state.json"
+    EXPLORED_FILE = "explored.json"
+    FRESH_SHARE = 0.7            # this share of a map's placed things where placed: a new start
+    FRESH_SECONDS = 90           # or the game's clock under this when the map is told
+
+    def fresh_start(self):
+        """A mission begun anew, not a saved game loaded: the game's clock (which a saved
+        game carries on) under FRESH_SECONDS when the campaign map was told. Without the clock,
+        most of the map's things still where the map places them (a saved game made early on
+        looks the same). Decided once for the map."""
+        mark = (self.campaign.map_key, self._identified)
+        got = self.__dict__.get("_fresh")
+        if got and got[0] == mark:
+            return got[1]
+        ms = self.world.game_ms()
+        if ms is not None:
+            fresh = ms < self.FRESH_SECONDS * 1000
+            how = f"game clock {ms / 1000:.0f} s"
+        else:
+            fresh = self.campaign.placed_share >= self.FRESH_SHARE
+            how = f"{self.campaign.placed_share:.0%} of its things where placed"
+        log(f"CAMPAIGN {'a new start' if fresh else 'a game going on'} ({how})")
+        self._fresh = (mark, fresh)
+        return fresh
+
+    def _explored_back(self):
+        """The ground explored on this campaign map in earlier sessions (a saved game
+        loaded, the mod started again): the mod sees only what your units see while it
+        runs. A mission begun anew (its things where the map places them) starts clean."""
+        import json
+        import paths
+        key = self.campaign.map_key
+        self._explored_saved = None
+        try:
+            with open(paths.data(self.EXPLORED_FILE), encoding="utf-8") as f:
+                allm = json.load(f)
+        except (OSError, ValueError):
+            allm = {}
+        if self.fresh_start():
+            if allm.pop(key, None) is not None:
+                log(f"EXPLORED {key}: a new start, the saved ground forgotten")
+                self._explored_write(allm)
+            return
+        cells, visits, main = self._explored_entry(allm.get(key))
+        before = len(self.explored)
+        self.explored |= {(int(c[0]), int(c[1])) for c in cells}
+        self.visited |= set(visits)
+        log(f"EXPLORED {key}: {len(self.explored) - before} squares back from earlier sessions, "
+            f"{len(visits)} places visited")
+        # Your main without a town hall is where your units stood when the mod began: on a
+        # saved game, where the hero happened to be. The one kept for this map instead, so
+        # the bases' numbers and distances stay the same from one session to the next.
+        halls = [t for t in self.world.snapshot() if t.owner == self.me and t.tid in TOWN_HALLS]
+        if main and not halls:
+            self.main = (float(main[0]), float(main[1]))
+            self.bases = []
+            self.base_index = -1
+            log(f"MAIN kept for this map: {self.main[0]:.0f},{self.main[1]:.0f}")
+
+    @staticmethod
+    def _explored_entry(e):
+        """(cells, visited, main) of one map in the saved file (an older one held the cells
+        only)."""
+        if isinstance(e, dict):
+            return e.get("cells") or [], e.get("visited") or [], e.get("main")
+        return e or [], [], None
+
+    def _explored_save(self):
+        """The explored ground of this campaign map, when it grew (read back by
+        _explored_back)."""
+        key = self.campaign.map_key
+        sig = (len(self.explored), len(self.visited), self.main)
+        if key is None or self._identified != key or sig == getattr(self, "_explored_saved", None):
+            return
+        import json
+        import paths
+        try:
+            with open(paths.data(self.EXPLORED_FILE), encoding="utf-8") as f:
+                allm = json.load(f)
+        except (OSError, ValueError):
+            allm = {}
+        cells, visits, _ = self._explored_entry(allm.pop(key, None))
+        allm[key] = {"cells": sorted({(c[0], c[1]) for c in cells} | self.explored),   # newest last
+                     "visited": sorted(set(visits) | self.visited),
+                     "main": [round(self.main[0]), round(self.main[1])]}
+        for k in list(allm)[:-12]:
+            del allm[k]                    # the last dozen maps played
+        if self._explored_write(allm):
+            self._explored_saved = sig
+
+    def _explored_write(self, allm):
+        import json
+        import paths
+        try:
+            os.makedirs(os.path.dirname(paths.data(self.EXPLORED_FILE)), exist_ok=True)
+            with open(paths.data(self.EXPLORED_FILE), "w", encoding="utf-8") as f:
+                json.dump(allm, f)
+            return True
+        except OSError as e:
+            log(f"EXPLORED not saved: {e!r}")
+            return False
 
     def _cutscene_check(self):
         """A cutscene in the campaign: the game's camera turned from the player's view (at a
@@ -834,6 +1133,12 @@ class Match(CardMenu):
                     self._identified = st["key"]
                 self.campaign.restore(st["quests"])
                 got = "saved state"
+            elif st.get("key") == self.campaign.map_key and st.get("quests") \
+                    and not self.fresh_start():
+                # A saved game of the same mission loaded (not a new start): the quests as
+                # they stood when the mod last played it.
+                self.campaign.restore(st["quests"])
+                got = "the last session on this map"
         except (OSError, ValueError, KeyError, TypeError):
             pass
         try:
@@ -857,7 +1162,31 @@ class Match(CardMenu):
             log(f"CAMPAIGN recover failed: {e!r}")
         if got:
             log(f"CAMPAIGN quests back from {got}: {len(self.campaign.objectives())} known")
+        if self._quests_from_game():
+            # The game's own quest log: what it told, what is done, whatever the mod heard.
+            log(f"CAMPAIGN the game's quest log read: {len(self.campaign.objectives())} quests told")
+        elif not self.fresh_start():
+            # Not a new start, and still no quest: the main quests from the map file.
+            n = self.campaign.assume_main()
+            if n:
+                log(f"CAMPAIGN {n} main quest{'s' if n != 1 else ''} assumed from the map file")
         self._quest_saved = None
+
+    def _quests_from_game(self):
+        """The game's own quest log (World.quest_log) into the campaign's quests: when the
+        map is told, then every few seconds, so what the mod did not hear (a saved game
+        loaded, the mod started late, a message missed) is right. How many of the map's
+        quests the log holds (0: not read)."""
+        if self.campaign.map is None:
+            return 0
+        try:
+            found, changed = self.campaign.from_game(*self.world.quest_log())
+        except Exception as e:
+            log(f"CAMPAIGN quest log not read: {e!r}")
+            return 0
+        if changed:
+            log(f"CAMPAIGN from the game's quest log: {'; '.join(changed)}")
+        return found
 
     def _quests_save(self):
         """The quest state, for this game, when it changed (read back after a restart)."""
@@ -880,7 +1209,13 @@ class Match(CardMenu):
             log(f"CAMPAIGN state not saved: {e!r}")
 
     def _pathing_check(self):
-        """Finds the map's pathing grid once per map, in the background (a few seconds)."""
+        """Finds the map's pathing grid once per map, in the background (a few seconds).
+        The map file's own grid (cursor.py) is taken first: no search of the game's memory."""
+        if not self.world.pathing and self.world.map_rect and not self._pathing_busy:
+            try:
+                self.terrain()
+            except Exception as e:
+                log(f"TERRAIN failed: {e!r}")
         if self.world.pathing or self._pathing_busy or not self.world.map_rect \
                 or time.time() < self._pathing_next:
             return
@@ -944,6 +1279,12 @@ class Match(CardMenu):
                             self.messages.append(f"{who}: {campaign.plain(line)}")
                     said = {campaign.norm(l) for _, l in lines.values()}
                     fresh = [x for x in fresh if campaign.norm(x) not in said]
+                if any(TARGET_MSG.match(x) for x in fresh):
+                    if time.time() - getattr(self, "_own_key_at", 0.0) < 2.0:
+                        # The mod's own order key: it gives the target itself, or says how.
+                        fresh = [x for x in fresh if not TARGET_MSG.match(x)]
+                    else:
+                        self.game_target_at = time.time()   # the game waits for a target
                 for x in fresh:
                     self.campaign.on_message(x)
                     try:
@@ -954,12 +1295,10 @@ class Match(CardMenu):
                     fresh = [" ".join(x.split()) for x in fresh]      # "Jubei  the Blademaster"
                     msg = " ".join(x if x[-1] in ".!?" else x + "." for x in fresh if x)
                     if msg:
-                        speech.speak(msg, interrupt=False, keep="QUEST" in msg)
+                        speech.speak(msg, interrupt=False, keep="QUEST" in msg or "ZADANIE" in msg)
                         log(f"MESSAGE {msg}")
                         if re.search(r"was victorious|has been defeated|has left the game", msg):
                             self._kill_quiet = time.time() + 5   # units the game clears away
-                        if msg.startswith("Select Target"):
-                            self.game_target_at = time.time()   # the game waits for a target
                         self.messages.append(msg)
                         del self.messages[:-30]
                         self.message_times.append((time.time(), msg))
@@ -987,7 +1326,20 @@ class Match(CardMenu):
                     if not self.world.dest_names and self.campaign.dest_names:
                         self.world.dest_names = self.campaign.dest_names
                     self._pathing_check()
+                    if self._identified is not None and self.campaign.map_key == self._identified \
+                            and time.time() - getattr(self, "_quest_log_at", 0.0) >= 5:
+                        self._quest_log_at = time.time()
+                        self._quests_from_game()
                     self._quests_save()
+                    if time.time() - getattr(self, "_scan_news_at", 0.0) >= 2.0:
+                        self._scan_news_at = time.time()
+                        try:
+                            self._scanner_news()
+                        except Exception as e:
+                            log(f"SCAN news failed: {e!r}")
+                    if time.time() - getattr(self, "_explored_at", 0.0) > 10:
+                        self._explored_at = time.time()
+                        self._explored_save()
                 sk = self.sel_known
                 if sk and len(sk[0]) == 1 and sk[0][0].kind == W.KIND_BUILDING \
                         and sk[0][0].owner == self.me:
@@ -1007,6 +1359,11 @@ class Match(CardMenu):
                         line = self.selection_line(texts)
                         speech.speak(line, interrupt=False)
                         log(f"SELECTION {line}")
+                        if name not in self.hero_names.values():
+                            try:
+                                self.my_hero_selected()   # a hero's own name, learned now
+                            except Exception as e:
+                                log(f"HERO name not learned: {e!r}")
                     elif not name:
                         self.sel_name = ""
             except Exception as e:
@@ -1015,8 +1372,24 @@ class Match(CardMenu):
 
     # ------------------------------------------------------------ keys
     def wants(self, vk, ctrl, shift, alt):
-        if not self.active or alt or self.restarting:
+        if not self.active or self.restarting:
             return False              # restarting: keys are the game's (its loading screen)
+        if self._pause_key(vk, ctrl, shift, alt):
+            return not self.chat and not self.leaving
+        if self.paused:
+            # The game's menu is open behind: Escape closes it (the game goes on). The keys
+            # that would press its buttons (letters, digits, Enter, Space, Tab, F keys) are
+            # the mod's; Windows' and the screen reader's pass (Shift, Control, Alt+Tab,
+            # Insert, Caps Lock, the number pad, the Windows key, the volume keys).
+            if vk == VK_ESCAPE or vk in PAUSE_PASS or 0x60 <= vk <= 0x6F or 0xA0 <= vk <= 0xB7:
+                return False
+            if alt:
+                return not ctrl and not shift and vk in (0x26, 0x28)     # the bases
+            return True
+        if alt:
+            # The map's bases (Alt+Down / Up); other Alt keys stay the game's.
+            return (not ctrl and not shift and vk in (0x26, 0x28) and not self.chat
+                    and not self.dialog and not self.leaving)
         if self.chat:
             if vk in (0x0D, 0x1B):
                 self.chat = False
@@ -1041,8 +1414,12 @@ class Match(CardMenu):
             return True
         if self.targeting is not None and (vk in (0x0D, 0x1B) or (ctrl and vk in (0x26, 0x28))):
             return True
-        if shift and not ctrl and vk in (0x26, 0x28):
-            return True                   # the map's bases (plain arrows stay the game's camera)
+        if self.menu_items is not None and vk in (0x25, 0x27):
+            return False                  # a menu is open: Left / Right stay the game's
+        if self.cursor_wants(vk, ctrl, shift, alt):
+            return True                   # the map cursor (arrows, Backspace, /)
+        if self.letter_wants(vk, ctrl, shift, alt) and self.menu_items is None:
+            return True                   # the game's letter keys, followed (cursor.py)
         if vk == 0x0D and not ctrl:
             return True
         if vk in (VK_PRIOR, VK_NEXT):
@@ -1089,7 +1466,14 @@ class Match(CardMenu):
         if self.leaving and not self.dialog:
             self.say("The match is ending", remember=False)
             return
-        if self.dialog and not ctrl and vk in (0x26, 0x28, 0x24, 0x23, 0x0D, 0x20):
+        if self._pause_key(vk, ctrl, shift, alt):
+            self.toggle_pause()
+            log(f"MKEY pause {1000 * (time.time() - t0):.0f} ms")
+            return
+        if self.paused and not self._pause_allows(vk, ctrl, shift, alt):
+            self.say("Paused. Pause or Control Shift P to play on", remember=False)
+            return
+        if self.dialog and not self.paused and not ctrl and vk in (0x26, 0x28, 0x24, 0x23, 0x0D, 0x20):
             self.dialog_key(vk)
             log(f"MKEY dialog {vk:#x} {1000 * (time.time() - t0):.0f} ms")
             return
@@ -1098,6 +1482,18 @@ class Match(CardMenu):
             return
         if self.targeting is not None and self.target_key(vk, ctrl, shift):
             log(f"MKEY target {vk:#x} {1000 * (time.time() - t0):.0f} ms")
+            return
+        if vk in (0x26, 0x28) and alt:
+            self.base_step(1 if vk == 0x28 else -1)
+            log(f"MKEY base {vk:#x} {1000 * (time.time() - t0):.0f} ms")
+            return
+        if self.cursor_wants(vk, ctrl, shift, alt):
+            self.cursor_key(vk, ctrl, shift)
+            log(f"MKEY cursor {vk:#x} ctrl={int(ctrl)} shift={int(shift)} {1000 * (time.time() - t0):.0f} ms")
+            return
+        if self.letter_wants(vk, ctrl, shift, alt):
+            self.game_letter(vk, shift)
+            log(f"MKEY letter {chr(vk)} shift={int(shift)} {1000 * (time.time() - t0):.0f} ms")
             return
         if vk == 0x0D:
             self.open_menu()
@@ -1111,8 +1507,6 @@ class Match(CardMenu):
                 self.subcategory(step)
             else:
                 self.move(step)
-        elif vk in (0x26, 0x28):
-            self.base_step(1 if vk == 0x28 else -1)
         elif vk == VK_HOME and ctrl:
             self.jump(0)
         elif vk == VK_HOME:
@@ -1120,9 +1514,17 @@ class Match(CardMenu):
         elif vk == VK_END and ctrl:
             self.jump(-1)
         elif vk == VK_END:
-            self.camera_to_pick()
+            if self.cur is not None and not self.on_target() and self.grid():
+                self.camera_to_cursor()
+            else:
+                self.camera_to_pick()
         elif vk in (VK_OEM_4, VK_OEM_6):
-            self.click_pick(right=vk == VK_OEM_6)
+            if self.cur is not None and not self.on_target() and self.grid():
+                self.click_cursor(right=vk == VK_OEM_6)
+            elif vk == VK_OEM_6:
+                self.pick_right_click()
+            else:
+                self.click_pick(right=False)
         elif vk == VK_OEM_5:
             self.build_key()
         elif ctrl and vk in CTRL_F_KEYS:
@@ -1192,7 +1594,7 @@ class Match(CardMenu):
     def _known_mines(self, things, every=False):
         """The gold mines the scanner tells. In a skirmish all, as the minimap shows them; in
         the campaign only the ones you have seen or whose ground you have explored.
-        every: all the map's gold mines, fog or not (the bases' numbers, Shift+Down / Up)."""
+        every: all the map's gold mines, fog or not (the bases' numbers, Alt+Down / Up)."""
         mines = [t for t in things if t.is_mine]
         if not every and self.in_campaign() and not self.campaign.mask_off:
             mines = [m for m in mines if m.addr in self.mines_seen or m.seen or self.explored_at(m.x, m.y)
@@ -1223,9 +1625,42 @@ class Match(CardMenu):
                 for dy in range(-r, r + 1):
                     if dx * dx + dy * dy <= r * r:
                         self.explored.add((cx + dx, cy + dy))
+        try:
+            self._visit(things)
+        except Exception as e:
+            log(f"VISITED check failed: {e!r}")
 
     def explored_at(self, x, y):
         return (int(x // EXPLORE_CELL), int(y // EXPLORE_CELL)) in self.explored
+
+    VISIT = 500                  # world units: one of your units this near a building has been there
+
+    @staticmethod
+    def visit_key(t):
+        """A building or base by its kind and place (its address changes with a saved game)."""
+        return f"{t.tid.decode('latin1', 'replace')}:{round(t.x / 64)}:{round(t.y / 64)}"
+
+    def _visit(self, things):
+        """Marks the buildings not yours (shops, huts, enemy buildings, gold mines) and the
+        bases one of your units has stood by as visited."""
+        mine = [u for u in things if u.owner == self.me and u.kind != W.KIND_BUILDING and u.in_play]
+        if not mine:
+            return
+        places = [t for t in things if t.kind == W.KIND_BUILDING and t.owner != self.me]
+        places += [b for b in self.bases if b.tid in (b"strt", b"gone")]
+        r = self.VISIT
+        for t in places:
+            k = self.visit_key(t)
+            if k in self.visited:
+                continue
+            if any(abs(u.x - t.x) < r and abs(u.y - t.y) < r and math.hypot(u.x - t.x, u.y - t.y) < r
+                   for u in mine):
+                self.visited.add(k)
+                log(f"VISITED {t.name} at {t.x:.0f},{t.y:.0f}")
+
+    def was_visited(self, t):
+        return t.owner != self.me and (t.kind == W.KIND_BUILDING or t.tid in (b"strt", b"gone")) \
+            and self.visit_key(t) in self.visited
 
     def _my_eyes(self, things):
         eyes = self._eye_owners()
@@ -1298,7 +1733,7 @@ class Match(CardMenu):
         enemy = list(self.enemy_buildings.values())
         out = []
         for i, m in enumerate(self.bases):
-            if m.tid in (b"strt", b"gone") and not every:
+            if m.tid in (b"strt", b"gone", b"home") and not every:
                 continue                      # the scanner lists gold mines only
             if any(h.dist(m.x, m.y) < AT_BASE for h in mine_halls) or (m.owner == me):
                 state = "yours"
@@ -1326,9 +1761,14 @@ class Match(CardMenu):
                                    W.KIND_OBJECTIVE, x, y, 0.0, False, busy=True))
         mx, my = self.main
         if (mx, my) != (0.0, 0.0) and all(math.hypot(m.x - mx, m.y - my) > AT_BASE for m in out):
-            # Your main whose gold mine is gone (collapsed before the mod started): still B1.
-            out.append(W.Thing(0, b"gone", "Collapsed gold mine", W.NEUTRAL_PASSIVE,
-                               W.KIND_OBJECTIVE, float(mx), float(my), 0.0, False, busy=True))
+            if self._main_had_mine(mx, my):
+                # Your main whose gold mine is gone (collapsed before the mod started): still B1.
+                out.append(W.Thing(0, b"gone", "Collapsed gold mine", W.NEUTRAL_PASSIVE,
+                                   W.KIND_OBJECTIVE, float(mx), float(my), 0.0, False, busy=True))
+            else:
+                # A campaign mission whose map puts no gold mine there (the Prologue's camp).
+                out.append(W.Thing(0, b"home", "Your main", self.me if self.me is not None else W.NEUTRAL_PASSIVE,
+                                   W.KIND_OBJECTIVE, float(mx), float(my), 0.0, False, busy=True))
         info = self.campaign.map if self.in_campaign() else None
         for n, x, y in (info or {}).get("starts", []):
             if all(math.hypot(m.x - x, m.y - y) > AT_BASE for m in out):
@@ -1337,8 +1777,17 @@ class Match(CardMenu):
         mx, my = self.main
         return sorted(out, key=lambda t: math.hypot(t.x - mx, t.y - my))
 
+    def _main_had_mine(self, mx, my):
+        """Whether your main had a gold mine: in a skirmish always; in the campaign when the
+        map places one there."""
+        if not self.in_campaign() or self.campaign.map is None:
+            return True
+        mines = {t.decode() for t in W.MINE_IDS}
+        return any(tid in mines and math.hypot(x - mx, y - my) <= AT_BASE
+                   for tid, x, y in self.campaign.map.get("placed") or [])
+
     def base_step(self, step):
-        """Shift+Down / Up: the map's bases (its gold mines you know), B1 your main first, as
+        """Alt+Down / Up: the map's bases (its gold mines you know), B1 your main first, as
         Dawn of War IV's start positions: "B3 of 6, enemy, 3200 north-east of your main".
         The camera goes there and the base's gold mine becomes the pick (End, [, ], Enter)."""
         # Every base on the map, fog or not: the one place the mod tells what the fog hides
@@ -1361,14 +1810,17 @@ class Match(CardMenu):
             f"{int(round(d, -2))} {compass(m.x - mx, m.y - my)} of your main" if d > 300 else "at your main"
         self.pick = m
         self.index = -1
+        self.cursor_follow_pick()
         what = {b"strt": "a start position, no gold mine",
-                b"gone": "its gold mine collapsed"}.get(m.tid, "")
+                b"gone": "its gold mine collapsed",
+                b"home": "no gold mine"}.get(m.tid, "")
         loading = self.campaign.catalog is None and self.campaign._loading
         more = (". Still reading the campaign maps for the others; try again in a moment" if loading
                 else ". This map has no other bases") if len(bases) == 1 else ""
         # Said only: no camera move or mouse here (a click right after the speech cut it off
         # in NVDA). End moves the camera there, as for any pick.
-        self.say(f"{n} of {len(bases)}, {state}, {place}" + (f", {what}" if what else "") + more,
+        visited = ", visited" if state != "yours" and self.was_visited(m) else ""
+        self.say(f"{n} of {len(bases)}, {state}{visited}, {place}" + (f", {what}" if what else "") + more,
                  remember=False)
 
     def tree_groups(self):
@@ -1452,7 +1904,7 @@ class Match(CardMenu):
                 lvl = self._level(list(c["members"].values()))
                 text = f"Creeps cleared, {f'level {lvl}, ' if lvl else ''}{where}"
                 t = W.Thing(0, b"camp", "Cleared creep camp", W.NEUTRAL_HOSTILE, W.KIND_OBJECTIVE,
-                            c["x"], c["y"], 0.0, True)
+                            c["x"], c["y"], 0.0, False, busy=True)
                 out.append((text, t, "Cleared"))
         out.sort(key=lambda e: (e[2] == "Cleared", e[1].dist(*self.main)
                                 if e[2] == "Cleared" else self._camp_dist(e)))
@@ -1464,7 +1916,9 @@ class Match(CardMenu):
         c = next((c for c in self.camps if e[1].addr in c["members"]), None)
         return math.hypot(c["x"] - self.main[0], c["y"] - self.main[1]) if c else e[1].dist(*self.main)
 
-    def collect(self, name):
+    def collect(self, name, reach=True):
+        """The scanner's entries of a category: [(label, thing, sub-list)]. reach: the way
+        there told for your selected walkers ("behind the Gate at s4"); not for the news."""
         if name == "Objectives":
             return self._objectives()
         things = self.world.snapshot()
@@ -1525,7 +1979,9 @@ class Match(CardMenu):
             # is now, through fog, the objectives' exception to the fog rule.
             obj = []
             for t, title in objective.values():
-                obj.append((f"{self.named(t)}, objective, {title}, {self.where(t.x, t.y)}", t, t.name))
+                behind = self.behind_words(t.x, t.y) if reach else ""
+                obj.append((f"{self.named(t)}{self.health_words(t)}, objective, {title}, "
+                            f"{self.where(t.x, t.y)}{', ' + behind if behind else ''}", t, t.name))
             obj.sort(key=lambda e: e[1].dist(*self.main))
             entries = obj + entries
         if name in ("Neutral", "Enemies"):
@@ -1541,7 +1997,15 @@ class Match(CardMenu):
                         continue
                     mark = "objective, "
                 t = W.Thing(0, tid, oname, W.NEUTRAL_PASSIVE, W.KIND_OBSTACLE, x, y, z, True)
-                obs.append((f"{oname}, {mark}{hp:.0f} health, {self.where(x, y)}", t, oname))
+                # Its square always (two gates "south-east of B3" told apart, the square the
+                # cursor's "behind the Gate at s4" names), and when your selection can't get
+                # to it for another gate standing.
+                sq = self.square_of(x, y) if self.grid() else None
+                at = f", {self.square_name(*sq)}" if sq else ""
+                r = self.block_radius(oname)
+                behind = self.behind_words(x, y, r + 64 if r else 200) if reach else ""
+                obs.append((f"{oname}, {mark}{hp:.0f} health, {self.where(x, y)}{at}"
+                            f"{', ' + behind if behind else ''}", t, oname))
             obs.sort(key=lambda e: e[1].dist(*self.main))
             entries += obs
         return entries
@@ -1596,6 +2060,9 @@ class Match(CardMenu):
         entries = self.collect(name)
         self.cat_total = len(entries)
         groups = {}
+        if name in ("Units", "Buildings", "Enemies", "Allies"):
+            # Hurt in a fight, a building attacked: the ones whose health is down.
+            groups["Damaged"] = lambda e: self.hurt(e[1]) is not None
         if name == "Units":
             groups["Heroes"] = lambda e: e[1].tid[:1].isupper()
             groups["Army"] = lambda e: e[1].tid not in WORKERS
@@ -1625,7 +2092,7 @@ class Match(CardMenu):
         kinds.sort(key=lambda k: k in built)
         subs = ["All"]
         for g, f in groups.items():
-            if any(f(e) for e in entries) and not all(f(e) for e in entries):
+            if any(f(e) for e in entries) and (g == "Damaged" or not all(f(e) for e in entries)):
                 subs.append(g)
         if len(kinds) > 1 or name == "Resources":
             subs += kinds
@@ -1724,7 +2191,10 @@ class Match(CardMenu):
         if not out:
             self._targets_named(goal, units, unit, add)
         been = self.been.get(q.key + "|" + (key or ""), ())
-        out.sort(key=lambda p: (not p[2] and (round(p[0]) // 64, round(p[1]) // 64) in been,
+        # Places to go to: the ones you have not been to first. Been to: in this session,
+        # or on ground explored before (kept per map: a saved game loaded later).
+        out.sort(key=lambda p: (not p[2] and ((round(p[0]) // 64, round(p[1]) // 64) in been
+                                              or self.explored_at(p[0], p[1])),
                                 math.hypot(p[0] - self.main[0], p[1] - self.main[1])))
         return out
 
@@ -1733,7 +2203,7 @@ class Match(CardMenu):
         build: your base. A base by its colour ("Destroy the green Undead base"), else a unit
         it names ("Return to Drek'Thar")."""
         if BUILD.match(goal):
-            mines = self.mines if re.search(r"\bgold mine\b", goal, re.I) else ()
+            mines = self.mines if re.search(r"\bgold mine\b|\bkopalni\w* złota\b", goal, re.I) else ()
             for m in mines:
                 add(m.x, m.y, m.name, m.addr)
             if not mines:
@@ -1776,9 +2246,19 @@ class Match(CardMenu):
                 if any(t.dist(x, y) < BEEN_THERE for t in mine):
                     self.been.setdefault(q.key + "|" + (key or ""), set()).add((round(x) // 64, round(y) // 64))
 
-    def _target_words(self, target):
+    def _target_words(self, target, explored=False):
+        """"north of B2, k7": where a target is, with the map cursor's square (explored: and
+        whether that ground is explored, for a place)."""
         x, y, what, build = target
-        return "at your base" if build else f"{what + ' ' if what else ''}{self.where(x, y)}"
+        if build:
+            return "at your base"
+        text = f"{what + ' ' if what else ''}{self.where(x, y)}"
+        sq = self.square_of(x, y) if self.grid() else None
+        if sq:
+            text += f", {self.square_name(*sq)}"
+        if explored and not what and self.explored_at(x, y):
+            text += ", explored"
+        return text
 
     def _objectives(self):
         """The open objectives of the quests the game has told, as scanner entries, each at its
@@ -1792,18 +2272,30 @@ class Match(CardMenu):
         for q in self.campaign.objectives():
             over = q.done or q.failed
             sub = "Finished" if over else "Main quests" if q.required else "Optional quests"
-            goals = self.campaign.goals(q)
-            for key, goal in goals or [(None, None)]:
-                text = self.campaign.line(q, goal)
+            # Objectives of one quest at the very same places ("Follow the narrator's
+            # directions" and "Find the Prophet", both along the narrator's ten circles): one
+            # entry, and their places listed once.
+            groups = []
+            for key, goal in self.campaign.goals(q) or [(None, None)]:
                 targets = self.objective_targets(q, key, goal, things) if goal else []
+                sig = tuple((round(p[0]) // 64, round(p[1]) // 64, p[2]) for p in targets)
+                same = next((g for g in groups if targets and g[2] == sig), None)
+                if same:
+                    same[0].append(goal)
+                else:
+                    groups.append(([goal], targets, sig))
+            for goal_list, targets, _ in groups:
+                goal = goal_list[0] if len(goal_list) == 1 else goal_list
+                text = self.campaign.line(q, goal)
                 if not targets:
                     out.append((text, thing(q, self.main[0], self.main[1], False), sub))
                     continue
                 text += ", " + self._target_words(targets[0])
                 if len(targets) > 1:
                     text += f", 1 of {len(targets)} places"
+                    what = goal if len(goal_list) == 1 else q.title
                     for i, p in enumerate(targets):
-                        places.append((f"{self._target_words(p)}, place {i + 1} of {len(targets)} for {goal}",
+                        places.append((f"{self._target_words(p, explored=True)}, place {i + 1} of {len(targets)} for {what}",
                                        thing(q, p[0], p[1], True), "Places"))
                 out.append((text, thing(q, targets[0][0], targets[0][1], True), sub))
         out.sort(key=lambda e: (e[2] == "Finished", not e[1].busy, e[2] != "Main quests",
@@ -1854,6 +2346,7 @@ class Match(CardMenu):
         self.bases = []
         # What was seen through the wrong player's eyes is not yours: seen again from now.
         self.explored, self._explored_from = set(), set()
+        self.visited = set()
         self.neutral_seen, self.mines_seen = set(), set()
         self.enemy_buildings, self.last_seen = {}, {}
         self.pick, self.index = None, -1
@@ -1876,6 +2369,10 @@ class Match(CardMenu):
         self.bases = []                       # again, with the map's start positions
         self._quests_back(things)
         self._slot_check(things)
+        try:
+            self._explored_back()
+        except Exception as e:
+            log(f"EXPLORED not read back: {e!r}")
         name = self.campaign.map.get("name") or "a campaign map"
         n = len(self.campaign.objectives())
         # A map that opens with a cutscene: quiet from the start (the check in the watch
@@ -1884,8 +2381,10 @@ class Match(CardMenu):
         if c or (c is None and self.world.cam_candidates):
             self.cutscene = True
             log("CUTSCENE at the map's start: the mod keeps still")
-        speech.speak(f"Campaign: {name}. Control Page Down for the scanner; Objectives"
-                     + (f", {n}" if n else "") + ".", interrupt=False, keep=True)
+        # The Objectives category only once it holds something (an empty one is skipped).
+        objs = f" {n} objective{'s' if n != 1 else ''} in the scanner." if n else ""
+        speech.speak(f"Campaign: {name}. Control Page Down for the scanner.{objs}",
+                     interrupt=False, keep=True)
 
     def label(self, entry, i):
         lab, t, _ = entry
@@ -1897,8 +2396,10 @@ class Match(CardMenu):
                 or entry[2] == "Camps" \
                 or ", objective" in lab \
                 else f", {t.name}"
-            return f"{lab}{extra}, {n}"
-        text = self.named(t)
+            if self.was_visited(t) and " yours" not in lab:
+                extra += ", visited"
+            return f"{lab}{extra}{self._twin_square(entry, i)}, {n}"
+        text = self.named(t) + self.health_words(t)
         if t.owner == self.me and t.tid in GATHERERS:
             g = self.gathering.get(t.addr)
             text += ", gathering gold" if g and g[0] == "mine" else ", gathering lumber" if g \
@@ -1909,7 +2410,59 @@ class Match(CardMenu):
             q = self.queue_count_text(t.addr)
             if q:
                 text += f", {q}"
-        return f"{text}, {self.where(t.x, t.y)}, {n}"
+        if self.was_visited(t):
+            text += ", visited"
+        where = self.where(t.x, t.y)
+        return f"{text}, {where}{self._twin_square(entry, i, where)}, {n}"
+
+    def health_of(self, t):
+        """(now, most) of a unit or building in sight (yours, or another's seen now), or None
+        when not known (one seen last through fog; now and then the game keeps a unit's
+        health where the mod does not find it: the panel then tells it when selected).
+        Kept half a second: a list asks for each entry more than once."""
+        if not t.addr or not (t.seen or t.owner == self.me) \
+                or t.kind not in (W.KIND_GROUND, W.KIND_AIR, W.KIND_BUILDING, 1):
+            return None
+        now = time.time()
+        cache = self.__dict__.setdefault("_hp_cache", {})
+        hit = cache.get(t.addr)
+        if hit and now - hit[0] < 0.5:
+            return hit[1]
+        hp = self.world.health(t)
+        if len(cache) > 3000:
+            cache.clear()
+        cache[t.addr] = (now, hp)
+        return hp
+
+    def hurt(self, t):
+        """(now, most) as the panel shows them (now rounded up) when the health is down."""
+        hp = self.health_of(t)
+        if not hp:
+            return None
+        most = round(hp[1])
+        now = min(math.ceil(hp[0] - 1e-3), most)
+        return (now, most) if now < most else None
+
+    def health_words(self, t):
+        """", health 42 of 500" for one whose health is down; nothing when whole or not known."""
+        h = self.hurt(t)
+        return f", health {h[0]} of {h[1]}" if h else ""
+
+    def _twin_square(self, entry, i, where=None):
+        """", ac9": the map cursor's square, when another entry of the list sounds the same
+        (the same name at the same place: two huts at B1), so the two are told apart."""
+        lab, t, _ = entry
+        for j, (lab2, t2, _) in enumerate(self.items):
+            if j == i or t2.kind == W.KIND_OBJECTIVE:
+                continue
+            if lab:
+                same = lab2 == lab
+            else:
+                same = not lab2 and t2.name == t.name and self.where(t2.x, t2.y) == where
+            if same:
+                sq = self.square_of(t.x, t.y) if self.grid() else None
+                return f", {self.square_name(*sq)}" if sq else ""
+        return ""
 
     def named(self, t):
         """'Thrall, level 2 Far Seer' for a hero whose own name the panel has shown, else
@@ -1926,9 +2479,20 @@ class Match(CardMenu):
         name = self.selected_name()
         if not name:
             return None
-        for t in self.world.snapshot():
-            if t.owner == self.me and t.tid[:1].isupper() and name in (t.name, self.hero_names.get(t.addr)):
+        heroes = [t for t in self.world.snapshot() if t.owner == self.me and t.tid[:1].isupper()
+                  and t.kind != W.KIND_BUILDING]
+        for t in heroes:
+            if name in (t.name, self.hero_names.get(t.addr)):
                 return t
+        # Selected some other way than by the mod (a click, F1, a saved game loaded): the
+        # hero's kind under its own name ('Thrall' over 'Level 2 Far Seer'), so its own
+        # name is learned.
+        kind = self._panel_class()
+        same = [t for t in heroes if t.name == kind and self.hero_names.get(t.addr) in (None, name)]
+        if len(same) == 1:
+            self.hero_names[same[0].addr] = name
+            log(f"HERO {name} is the {kind} at {same[0].x:.0f},{same[0].y:.0f}")
+            return same[0]
         return None
 
     def category(self, step):
@@ -2024,6 +2588,7 @@ class Match(CardMenu):
     def choose(self, before=""):
         e = self.items[self.index]
         self.pick = e[1]
+        self.cursor_follow_pick()
         self.say(before + self.label(e, self.index))
 
     # ------------------------------------------------------------ camera and clicks
@@ -2107,6 +2672,7 @@ class Match(CardMenu):
                 f"the default {mapindex.DEFAULT_MARGINS}")
             return mapindex.playable(m, mapindex.DEFAULT_MARGINS)
         margins, names, _ = cands[0]
+        self._border_names = names
         log(f"MAP border {margins} ({', '.join(names[:3])}"
             f"{f'; {len(cands)} borders share these edges' if len(cands) > 1 else ''})")
         if len(cands) > 1:
@@ -2133,6 +2699,7 @@ class Match(CardMenu):
                 best, most = (margins, names), n
         if best and self._play_for == want and best[0] != cands[0][0]:
             self._play = mapindex.playable(m, best[0])
+            self._border_names = best[1]
             log(f"MAP border {best[0]} ({', '.join(best[1][:3])}): its camera limits are in memory {most} times")
 
     def _mm_fit(self, axis, k):
@@ -2335,8 +2902,38 @@ class Match(CardMenu):
             return None
         f = (w / 2) / FOV_TAN
         sx = left + w / 2 + f * sum(a * b for a, b in zip(v, r)) / zc
-        sy = top + 0.4375 * h - f * sum(a * b for a, b in zip(v, up)) / zc
+        share = self.view_share()
+        sy = top + share / 2 * h - f * (share / VIEW_SHARES[0]) * sum(a * b for a, b in zip(v, up)) / zc
         return sx, sy
+
+    def view_share(self):
+        """The share of the screen's height the game's 3D view takes (VIEW_SHARES)."""
+        share = getattr(self, "_view_share", None)
+        if share is None:
+            share = VIEW_SHARES[0]
+            try:
+                import json
+                import paths
+                with open(paths.data(VIEW_FILE), encoding="utf-8") as f:
+                    got = float(json.load(f).get("share", share))
+                if 0.5 < got < 1.0:
+                    share = got
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+            self._view_share = share
+        return share
+
+    def _view_keep(self, share):
+        """The view's share that a selection proved right: used from now on, and kept."""
+        self._view_share = share
+        log(f"VIEW the game's 3D view takes {share} of the screen's height: kept")
+        try:
+            import json
+            import paths
+            with open(paths.data(VIEW_FILE), "w", encoding="utf-8") as f:
+                json.dump({"share": share}, f)
+        except OSError as e:
+            log(f"VIEW not saved: {e!r}")
 
     def _on_view(self, sx, sy, x=None, y=None):
         """On the game's view, not under the interface. With the world point: also near the
@@ -2397,7 +2994,7 @@ class Match(CardMenu):
         left, top, w, h = self._screen()[:4]
         return left + 0.2 * w < sx < left + 0.8 * w and top + 0.2 * h < sy < top + 0.6 * h
 
-    def select_unit(self, t, box_first=True, anywhere=False, escaped=False):
+    def select_unit(self, t, box_first=True, anywhere=False, escaped=False, other_view=False):
         """Selects one unit of yours, the camera centred on it first: a tight drag box
         around its feet (the box takes only units whose place is inside it, so not a
         neighbour, and not a building behind it), then a click on it. True when the panel
@@ -2450,6 +3047,19 @@ class Match(CardMenu):
                 self.sel_known = ([t], self._panel_sig())
                 return True
         log(f"SELECT failed: {t.name}, panel says {self.selected_name()!r}")
+        if not other_view:
+            # Aimed beside it? The game's view may be another height than the mod takes it
+            # for (VIEW_SHARES): the other one tried, and kept when it selects.
+            keep = self.view_share()
+            for share in VIEW_SHARES:
+                if share == keep:
+                    continue
+                self._view_share = share
+                log(f"SELECT {t.name} again, the view taken as {share} of the screen's height")
+                if self.select_unit(t, box_first, anywhere, escaped=True, other_view=True):
+                    self._view_keep(share)
+                    return True
+            self._view_share = keep
         if not escaped and self._clear_target_mode():
             return self.select_unit(t, box_first, anywhere, escaped=True)
         return False
@@ -2487,7 +3097,7 @@ class Match(CardMenu):
         if not sc:
             return None
         left, top, w, h = sc[:4]
-        return left + w / 2, top + 0.4375 * h
+        return left + w / 2, top + self.view_share() / 2 * h
 
     def _centred(self, p):
         """True when the screen point is in the middle of the view."""
@@ -2498,7 +3108,8 @@ class Match(CardMenu):
         """"the place for Rescue Grommash"; a base without a gold mine by its number."""
         if t.tid in PLACE_WORDS:
             b = self.base_of(t.x, t.y)
-            what = {b"strt": "start position", b"gone": "collapsed gold mine"}.get(t.tid, t.name.lower())
+            what = {b"strt": "start position", b"gone": "collapsed gold mine",
+                    b"home": "main"}.get(t.tid, t.name.lower())
             return f"B{b[0]}, the {what}" if b and t.tid != b"camp" else f"the {what}"
         return f"the place for {t.name}"
 
@@ -2560,6 +3171,7 @@ class Match(CardMenu):
             gx, gy = t.x + (fx - t.x) / d * 200, t.y + (fy - t.y) / d * 200
             if self.camera_to(gx, gy, near=120) is None:
                 return False
+            self._own_key_at = time.time()
             keys.press(0x4D)                  # M, the game's Move key: the click is its target
             time.sleep(0.05)
             self.targeting = "Move"
@@ -2844,7 +3456,7 @@ class Match(CardMenu):
     def _single(self):
         """The panel shows one unit's details (a group shows only its portraits)."""
         return any(W.strip_colours(t).strip() in ("Damage:", "Armor:", "Status:")
-                   or re.match(r"\s*Level\s+\d+\s", W.strip_colours(t))
+                   or re.match(r"\s*(?:Level|Poziom)\s+\d+:?\s", W.strip_colours(t), re.I)
                    for _, r, t in self.world.texts_now() if 0.0 < r[0] < 0.135 and 0.2 < r[1] < 0.75)
 
     def _shift_add(self, u, got=(), others=()):
@@ -3254,8 +3866,23 @@ class Match(CardMenu):
             who = self.owner_word(t.owner)
             seen = "in sight" if t.seen or t.owner == self.me else self.fog_word(t)
             parts = [t.name, who, seen, self.where(t.x, t.y)]
-            if t.owner == self.me and self.sel_name in (t.name, self.hero_names.get(t.addr)):
-                parts.append(self.selection_line())
+            # The selection's panel when it is this one (by name: another of the same name
+            # may be the one selected, which its health then tells apart).
+            line = self.selection_line() \
+                if t.owner == self.me and self.sel_name in (t.name, self.hero_names.get(t.addr)) else ""
+            hp = self.health_of(t)
+            if hp:
+                most = round(hp[1])
+                words = f"health {min(math.ceil(hp[0] - 1e-3), most)} of {most}"
+                if line and "health " in line and words not in line:
+                    line = ""             # another of its name is selected
+                if words not in line:
+                    parts.insert(1, words)
+            elif not line and t.addr and (t.seen or t.owner == self.me) \
+                    and t.kind in (W.KIND_GROUND, W.KIND_AIR, W.KIND_BUILDING, 1):
+                parts.insert(1, "health not read: select it to hear the panel's")
+            if line:
+                parts.append(line)
             self.say(", ".join(p for p in parts if p))
         else:
             self.status_S()
